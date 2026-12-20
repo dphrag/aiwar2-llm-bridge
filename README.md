@@ -103,9 +103,9 @@ Environment: `LLMBRIDGE_PORT` (default 39871), `LLMBRIDGE_LOG_DIR` (default `log
 
 **Tools:** `get_status`, `get_game_state`, `get_planet_detail`, `get_fleet`, `get_buildables`,
 `get_hacks`, `get_techs` (reads); `pause`, `unpause`, `advance`, `set_speed`, `move_fleet`,
-`stop_fleet`, `build`, `hack`, `unlock_tech` (orders); `view` (camera). They map one-to-one onto the protocol
+`stop_fleet`, `attack`, `set_planet_flag`, `build`, `hack`, `unlock_tech` (orders); `view` (camera). They map one-to-one onto the protocol
 ops below. The server also sends Claude a short briefing (fog of war, strength units, AIP, the
-pause / order / advance rhythm).
+pause / order / advance rhythm, and that taking an AI planet needs `try_to_capture` or an attack order).
 
 ### Activity log (for humans and stream overlays)
 
@@ -142,11 +142,11 @@ Newline-delimited JSON over `127.0.0.1:39871`. Every request gets one reply line
 | `ping` | | `{pong, version}` |
 | `status` | | in game?, paused, game second, snapshot file. Works from the main menu. |
 | `get_state` | | the compact overview (below) |
-| `get_planet` | `planet`: index or name | visible units grouped by faction, type and mark, plus hacking/science left |
+| `get_planet` | `planet`: index or name | visible units grouped by faction, type and mark, plus hacking/science left and your planet flags (`my_flags`). Claimable units have a `status` (`automatic`, `waiting`, `planet_not_yours`, `ai_units_block_claiming`); hostile units your ships won't shoot unprompted have `target`: `needs_try_to_capture`, `attack_order_only` or `never` |
 | `get_fleet` | `fleet`: id or name | the fleet's lines: type, mark, count, cap |
 | `snapshot_now` | | writes `state.json` now |
 | `get_buildables` | `planet` | what the planet's build menu offers you: `type_id`, name, mark, metal each, fleet, built/cap, `can_build` + `reason` |
-| `get_hacks` | `planet` | hacks the sidebar offers there: `hack_id`, target id, hacking cost (or per second), duration, AIP on completion, `can_hack` + `reason`; plus your hacks running against that planet (from any hacker) with progress |
+| `get_hacks` | `planet` | hacks the sidebar offers there: `hack_id`, target id, hacking cost (or per second), duration, AIP on completion, `can_hack` + `reason`; plus your hacks running against that planet (from any hacker) with progress. Target-menu hacks (Sabotage) are listed once per target; ship-line grant hacks have `needs_choice` and `choices` (ship line, ships, strength, `can`) for `default_hacker` |
 | `get_techs` | `all`: include techs that help none of your fleets | `tech_id`, name, level, science cost, `can_unlock` + `reason` |
 
 Commands (all go through the game's own command queue, the same payloads its UI sends):
@@ -158,8 +158,10 @@ Commands (all go through the game's own command queue, the same payloads its UI 
 | `set_speed` | `offset` (0 = normal; range in the reply) | game speed |
 | `move_fleet` | `fleet`, `planet` | sends every ship of the fleet that can move, pathing through wormholes; ships already at `planet` but heading away stop there |
 | `stop_fleet` | `fleet` | cancels the fleet's move orders (ships in transit stop where they are) |
+| `attack` | `fleet`, `target` (unit id) | every movable ship attacks that unit; ships elsewhere get a path there with the attack queued after it (the game's own planet-order redirect). A direct order also works on units that need `try_to_capture` or are manual-target only |
+| `set_planet_flag` | `planet`, `flag` (`try_to_capture` / `do_not_path_through`), `on` | the planet menu's per-planet toggles; read back to verify. Ships only shoot an AI command station or warp gate (and so capture the planet) with `try_to_capture` on, or when ordered to with `attack` |
 | `build` | `planet`, `type` (`type_id` or name), optional `fleet` | fills that fleet line up to its cap at the planet (the game picks positions, like double-clicking the build button), or places a command station |
-| `hack` | `planet`, `hack`, optional `target` (entity id) | starts the hack with the hacker the game would pick |
+| `hack` | `planet`, `hack`, optional `target` (entity id), `choice` (ship line for grant hacks), `hacker` (fleet id or name) | starts the hack; by default with the hacker the game would pick |
 | `unlock_tech` | `tech` | one level of a tech |
 | `view` | `planet`, or `fleet` (follow it), and/or `galaxy_map` (bool), `zoom` (5-3400, this shot only); optional `why`; none = back to the auto-director | points the camera |
 | `camera` | | where the camera is and why |
@@ -167,13 +169,15 @@ Commands (all go through the game's own command queue, the same payloads its UI 
 A command is checked first (the reply is an error with a reason if the game would refuse it),
 then queued. The reply waits until the effect shows in the game (destination set, units placed,
 hack running, level up), at most 3 s, and says `"verified": true`; `false` plus a `note` means it
-was queued but nothing changed yet. Hacks that need a choice from a submenu (grant a ship line,
-pick a planet) aren't supported yet. Commands are applied while the game is paused too. Every command and every refusal goes to `bridge.log`.
+was queued but nothing changed yet. Of the hacks that need a submenu choice, target menus (Sabotage)
+and ship-line grants are supported; picking a planet, a necropolis or an Apkallu structure isn't yet.
+Claiming neutral units needs no command: the game claims them by metal flow once the planet is yours
+and no AI unit there blocks it. Commands are applied while the game is paused too. Every command and every refusal goes to `bridge.log`.
 
 Error codes: `bad_json`, `bad_request`, `unknown_op`, `missing_argument`, `bad_argument`,
 `not_in_game`, `not_now`, `busy`, `unknown_planet`, `unknown_fleet`, `unknown_tech`,
 `already_there`, `cannot_move`, `no_path`, `not_buildable`, `cannot_build`, `not_hackable`,
-`cannot_hack`, `cannot_unlock`, `ambiguous`, `too_many_clients`, `line_too_long`,
+`cannot_hack`, `cannot_unlock`, `no_target`, `bad_target`, `ambiguous`, `too_many_clients`, `line_too_long`,
 `internal_error`.
 
 ### `get_state`

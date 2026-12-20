@@ -9,7 +9,7 @@ import { z } from "zod";
 import { BridgeClient, HOST } from "./bridge.js";
 import { ActivityLog, type Kind } from "./log.js";
 
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.LLMBRIDGE_PORT ?? 39871);
 const logDir = process.env.LLMBRIDGE_LOG_DIR ?? path.resolve(here, "..", "..", "logs");
@@ -28,6 +28,8 @@ Conventions:
 - Planets are given by index ("i" in get_game_state) or by name; fleets by id or name. Unit and entity ids come from get_planet_detail.
 - Strength numbers are the game's displayed strength (raw / 1000). Metal, science and hacking are raw amounts.
 - AIP (AI Progress) is how angry the AI is. Capturing planets (destroying their command station) and some hacks raise it; the AI's waves and reinforcements scale with it. Spend it deliberately.
+- Capturing an AI planet: your ships do NOT shoot its command station or warp gate on their own. Either set_planet_flag(planet, "try_to_capture", true) there (as the player toggles in the planet menu), or order an attack on the station with attack. get_planet_detail marks such units with "target": "needs_try_to_capture" and shows the planet's flags in my_flags. Once the station is dead, build a command station there.
+- Neutral (claimable) units are claimed automatically by metal flow once the planet is yours and no AI blockers remain; there is no claim order. Their "status" in get_planet_detail says what's holding them up.
 - The game runs in real time. Orders work while paused, so a good rhythm is: pause, look, give orders, then advance(seconds) to let time pass and come back paused.
 - Orders are checked before they are queued; a refusal says why. A reply with "verified": false means it was queued but the effect wasn't visible yet.
 - The game's camera follows what you do (orders, close looks) so a viewer can watch; use view to point it deliberately.
@@ -82,8 +84,9 @@ server.registerTool("get_game_state", {
 server.registerTool("get_planet_detail", {
   title: "Planet detail",
   description: "Everything visible at one planet: units grouped by faction, type and mark (count, strength, structure or mobile), " +
-    "ids for command stations, guard posts and other targets, capturable (claimable) units with their metal cost, cloaked enemies as a count, " +
-    "and hacking/science still available there.",
+    "ids for command stations, guard posts and other targets, capturable (claimable) units with their metal cost and claim status, cloaked enemies as a count, " +
+    "hacking/science still available there, and your flags for the planet (my_flags: try_to_capture, do_not_path_through). " +
+    "Hostile units your ships won't shoot on their own carry \"target\": needs_try_to_capture, attack_order_only or never.",
   inputSchema: { planet },
   annotations: read,
 }, (a) => call("READ", "get_planet", a));
@@ -106,7 +109,8 @@ server.registerTool("get_buildables", {
 server.registerTool("get_hacks", {
   title: "Hacks at a planet",
   description: "Hacks available at a planet (hack_id, target id, hacking point cost or cost per second, duration, AIP on completion, can_hack with a reason), " +
-    "plus your hacks already running against it with progress.",
+    "plus your hacks already running against it with progress. Hacks that pick a target from a menu (e.g. Sabotage) are listed once per target. " +
+    "Hacks that grant a ship line have needs_choice and a choices list (choice id, ships, strength, can) for the hacker shown as default_hacker.",
   inputSchema: { planet },
   annotations: read,
 }, (a) => call("READ", "get_hacks", a));
@@ -158,10 +162,33 @@ server.registerTool("stop_fleet", {
   annotations: order,
 }, (a) => call("ORDER", "stop_fleet", a));
 
+server.registerTool("attack", {
+  title: "Attack a unit",
+  description: "Order every ship of one of your mobile fleets to attack one hostile unit (target id from get_planet_detail). Ships elsewhere travel there first. " +
+    "A direct order works even on units your ships won't target on their own (command stations, warp gates, \"attack_order_only\" units), " +
+    "so it also starts a capture without the try_to_capture flag.",
+  inputSchema: { fleet, target: z.number().int().describe("Target unit id from get_planet_detail") },
+  annotations: order,
+}, (a) => call("ORDER", "attack", a));
+
+server.registerTool("set_planet_flag", {
+  title: "Set a planet flag",
+  description: "Set one of your per-planet flags (the planet menu's toggles). try_to_capture: your ships there shoot the AI command station and warp gate, " +
+    "which captures the planet and costs its capture_aip; required to take an AI planet unless you use attack. " +
+    "do_not_path_through: your fleets route around the planet. The reply reads the flag back.",
+  inputSchema: {
+    planet,
+    flag: z.enum(["try_to_capture", "do_not_path_through"]),
+    on: z.boolean(),
+  },
+  annotations: order,
+}, (a) => call("ORDER", "set_planet_flag", a));
+
 server.registerTool("build", {
   title: "Build",
   description: "Build at a planet from its build menu (see get_buildables): fills that fleet line up to its cap, and the game picks positions; " +
-    "or places a command station to claim a planet that has none (on an AI planet, its command station must be destroyed first, which is what raises AIP). " +
+    "or places a command station to claim a planet that has none. On an AI planet its command station must be destroyed first (that's what raises AIP), " +
+    "and your ships only shoot it after set_planet_flag try_to_capture or an attack order on it. " +
     "Units self-build as metal flows in.",
   inputSchema: {
     planet,
@@ -177,7 +204,9 @@ server.registerTool("hack", {
   inputSchema: {
     planet,
     hack: z.string().describe("hack_id (or name) from get_hacks"),
-    target: z.number().int().optional().describe("Target entity id, when the hack has several targets"),
+    target: z.number().int().optional().describe("Target entity id, when the hack has several targets (e.g. which unit to Sabotage)"),
+    choice: z.string().optional().describe("For hacks with needs_choice: the choice id (ship line type_id) from get_hacks"),
+    hacker: z.union([z.number().int(), z.string()]).optional().describe("Fleet whose flagship or station does the hack (it also receives a granted ship line). Default: the game's pick, default_hacker in get_hacks"),
   },
   annotations: order,
 }, (a) => call("ORDER", "hack", a));

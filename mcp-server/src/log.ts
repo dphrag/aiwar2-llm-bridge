@@ -90,8 +90,10 @@ function describe(log: ActivityLog, op: string, a: Record<string, any>): string 
   switch (op) {
     case "move_fleet": return `move ${log.fleet(a.fleet)} to ${log.planet(a.planet)}`;
     case "stop_fleet": return `stop ${log.fleet(a.fleet)}`;
+    case "attack": return `attack #${a.target} with ${log.fleet(a.fleet)}`;
+    case "set_planet_flag": return `set ${a.flag} ${a.on ? "on" : "off"} at ${log.planet(a.planet)}`;
     case "build": return `build ${a.type} at ${log.planet(a.planet)}${a.fleet !== undefined ? ` (${log.fleet(a.fleet)})` : ""}`;
-    case "hack": return `hack ${a.hack} at ${log.planet(a.planet)}${a.target !== undefined ? ` on #${a.target}` : ""}`;
+    case "hack": return `hack ${a.hack} at ${log.planet(a.planet)}${a.target !== undefined ? ` on #${a.target}` : ""}${a.choice ? ` for ${a.choice}` : ""}`;
     case "unlock_tech": return `unlock ${a.tech}`;
     case "advance": return `advance ${a.seconds}s`;
     case "set_speed": return `set speed ${a.offset}`;
@@ -141,13 +143,15 @@ function summarize(log: ActivityLog, op: string, a: Record<string, any>, r: any)
       return parts.join(", ");
     }
     case "stop_fleet": return `stopped ${log.fleet(r.fleet)}${r.planet_name ? ` at ${r.planet_name}` : ""}`;
+    case "attack": return `${log.fleet(r.fleet)} attacking ${r.target} at ${r.planet_name} (${r.ships} ships, ${r.already_there} already there)`;
+    case "set_planet_flag": return `${r.flag} ${r.on ? "on" : "off"} at ${r.planet_name}${r.changed ? "" : " (already)"}`;
     case "build":
       if (r.type_id && r.cap !== undefined)
         return `ordered ${r.type} at ${log.planet(r.planet)}: ${r.before} -> ${r.now} of ${r.cap} (${fmtNum(r.metal_each)} metal each)`;
       return `ordered a ${r.type} command station at ${log.planet(r.planet)} (${fmtNum(r.metal ?? 0)} metal)`;
     case "hack": {
       const cost = r.hacking_cost !== undefined ? `${r.hacking_cost} hacking points` : `${r.hacking_per_s} hacking/s`;
-      return `started hack "${r.hack}" at ${log.planet(r.planet)}${r.target_id !== undefined ? ` on #${r.target_id}` : ""} (${cost}, ${r.duration_s}s)`;
+      return `started hack "${r.hack}" at ${log.planet(r.planet)}${r.target !== undefined ? ` on ${r.target}` : ""}${r.choice_name ? ` for ${r.choice_name}` : ""} by ${r.hacker} (${cost}, ${r.duration_s}s)`;
     }
     case "view": {
       if (r.following_fleet !== undefined) return `camera: following ${log.fleet(r.following_fleet)}${r.planet_name ? ` (at ${r.planet_name})` : ""}`;

@@ -302,6 +302,146 @@ namespace LLMBridge
             };
         }
 
+        // ================================================================ planet flags
+
+        private static PlanetFactionBooleanFlag ParseFlag( string name )
+        {
+            switch ( ( name ?? "" ).ToLowerInvariant() )
+            {
+                case "try_to_capture": case "trytocapture": case "capture": return PlanetFactionBooleanFlag.TryToCapture;
+                case "do_not_path_through": case "donotpaththrough": case "avoid": return PlanetFactionBooleanFlag.DoNotPathThrough;
+                default: throw new BridgeError( "bad_argument", "'flag' must be try_to_capture or do_not_path_through" );
+            }
+        }
+
+        private static string FlagName( PlanetFactionBooleanFlag f ) =>
+            f == PlanetFactionBooleanFlag.TryToCapture ? "try_to_capture" : "do_not_path_through";
+
+        /// <summary>The planet's per-faction toggles, as the planet action menu sets them (EndpointFunctions.TogglePlanetFactionBooleanFlag).</summary>
+        public static Deferred SetPlanetFlag( JsonArgs a )
+        {
+            RequireLive();
+            Faction me = Me;
+            Planet planet = StateExporter.FindPlanet( a );
+            PlanetFactionBooleanFlag flag = ParseFlag( a.Str( "flag" ) );
+            if ( !a.Has( "on" ) ) throw new BridgeError( "missing_argument", "'on' (true/false) is required" );
+            bool on = a.Bool( "on", true );
+            PlanetFaction pf = planet.GetPlanetFactionForFaction( me );
+            if ( pf == null ) throw new BridgeError( "not_now", "no planet faction for you at " + planet.Name );
+
+            bool already = pf.GetPlanetFactionBooleanFlag( flag ) == on;
+            if ( !already )
+            {
+                GameCommand cmd = Create( BaseGameCommand.Code.ChangePlanetFactionBooleanFlag );
+                cmd.RelatedFactionIndex = me.FactionIndex;
+                cmd.RelatedIntegers.Add( planet.Index );
+                cmd.RelatedIntegers2.Add( (int)flag );
+                cmd.RelatedBool = on;
+                Queue( cmd );
+            }
+            BridgeBehaviour.Log( "cmd set_planet_flag " + FlagName( flag ) + "=" + on + " at " + planet.Name + " [" + planet.Index + "]" + ( already ? " (already)" : "" ) );
+            return new Deferred
+            {
+                Done = () => pf.GetPlanetFactionBooleanFlag( flag ) == on,
+                Write = ( w, timedOut ) =>
+                {
+                    w.BeginObject()
+                        .Prop( "planet", planet.Index ).Prop( "planet_name", planet.Name )
+                        .Prop( "flag", FlagName( flag ) )
+                        .Prop( "on", pf.GetPlanetFactionBooleanFlag( flag ) )
+                        .Prop( "changed", !already )
+                        .Prop( "verified", !timedOut );
+                    if ( timedOut ) w.Prop( "note", "queued, but the flag hadn't changed within 3 s" );
+                    w.EndObject();
+                },
+            };
+        }
+
+        // ================================================================ attack
+
+        /// <summary>
+        /// Orders the fleet to attack one unit. One player Attack command issued "from" the target's planet:
+        /// the host keeps the ships already there and sends the rest along a wormhole path with the attack
+        /// queued after it (BaseGameCommand.HostResolvePlanetGate), as for a right-click on another planet.
+        /// A direct order also overrides the targeting rules that need try_to_capture.
+        /// </summary>
+        public static Deferred Attack( JsonArgs a )
+        {
+            RequireLive();
+            Faction me = Me;
+            Fleet fleet = StateExporter.FindMyFleet( a );
+            int targetId = a.Int( "target" );
+            GameEntity_Squad target = World_AIW2.Instance.GetEntityByID_Squad( targetId );
+            if ( target == null || target.HasBeenRemovedFromSim || target.ToBeRemovedAtEndOfThisFrame || target.Planet == null )
+                throw new BridgeError( "no_target", "no unit " + targetId );
+            Faction tf = target.GetFactionOrNull_Safe();
+            if ( tf == null ) throw new BridgeError( "no_target", "no unit " + targetId );
+            if ( tf == me ) throw new BridgeError( "bad_target", "unit " + targetId + " is yours" );
+            if ( !target.GetShouldBeVisibleBasedOnPlanetIntel() || ( target.GetCurrentCloakingPoints() > 0 && !tf.GetIsFriendlyToLocalFaction() ) )
+                throw new BridgeError( "no_target", "no unit " + targetId ); // don't confirm what the player can't see
+            if ( !tf.GetIsHostileTowards( me ) )
+                throw new BridgeError( "bad_target", Name( target.TypeData ) + " (" + targetId + ") isn't hostile to you" );
+            Planet planet = target.Planet;
+            if ( planet.IsBlockedToPlayerTravelViaWormholes )
+                throw new BridgeError( "cannot_move", planet.Name + " is blocked to player travel" );
+            GameEntity_Squad.TargetEligibilityResult rule = target.GetDamageForbiddenToThisTargetByTargetingRules( planet.GetPlanetFactionForFaction( me ), true );
+            if ( rule != GameEntity_Squad.TargetEligibilityResult.Valid )
+                throw new BridgeError( "bad_target", Name( target.TypeData ) + " can't be attacked (" + rule + ")" );
+
+            var ids = new SCG.List<int>();
+            int here = 0;
+            foreach ( GameEntity_Squad s in MovableShips( fleet, me ) )
+            {
+                ids.Add( s.PrimaryKeyID );
+                if ( s.Planet == planet ) here++;
+            }
+            if ( ids.Count == 0 ) throw new BridgeError( "cannot_move", "fleet " + fleet.FleetID + " has no ships that can move" );
+
+            GameCommand cmd = Create( BaseGameCommand.Code.Attack );
+            cmd.RelatedIntegers4.Add( target.PrimaryKeyID );
+            cmd.PlanetOrderWasIssuedFrom = planet.Index;
+            cmd.ToBeQueued = false;
+            foreach ( int id in ids ) cmd.RelatedEntityIDs.Add( id );
+            Queue( cmd );
+
+            string tname = Name( target.TypeData );
+            CameraDirector.Request( planet, ShotKind.Order, StateExporter.Clean( fleet.GetName() ) + " attacking " + tname );
+            BridgeBehaviour.Log( "cmd attack " + fleet.FleetID + " (" + StateExporter.Clean( fleet.GetName() ) + ") -> " + targetId + " " + tname +
+                                 " at " + planet.Name + " [" + planet.Index + "], " + ids.Count + " ships, " + here + " already there" );
+
+            GameEntityTypeData ttype = target.TypeData;
+            Func<int> ordered = () =>
+            {
+                int n = 0;
+                foreach ( int id in ids )
+                {
+                    GameEntity_Squad s = World_AIW2.Instance.GetEntityByID_Squad( id );
+                    if ( s == null ) continue;
+                    if ( s.PreferredEntityTypeDataForTargeting == ttype || Destination( s ) == planet ) n++;
+                }
+                return n;
+            };
+            int fleetId = fleet.FleetID;
+            return new Deferred
+            {
+                Done = () => ordered() >= ids.Count,
+                Write = ( w, timedOut ) =>
+                {
+                    int n = ordered();
+                    w.BeginObject()
+                        .Prop( "fleet", fleetId )
+                        .Prop( "target_id", targetId ).Prop( "target", tname )
+                        .Prop( "planet", planet.Index ).Prop( "planet_name", planet.Name )
+                        .Prop( "ships", ids.Count ).Prop( "already_there", here )
+                        .Prop( "ships_with_order", n )
+                        .Prop( "verified", n > 0 );
+                    if ( n == 0 ) w.Prop( "note", "queued, but no ship had the order within 3 s" );
+                    else if ( n < ids.Count ) w.Prop( "note", ( ids.Count - n ) + " ships didn't take the order (no route?)" );
+                    w.EndObject();
+                },
+            };
+        }
+
         // ================================================================ building
 
         /// <summary>One line on the planet's build menu that this bridge can build.</summary>
@@ -541,27 +681,36 @@ namespace LLMBridge
         private sealed class HackOption
         {
             public HackingType Type;
-            public GameEntity_Squad Target; // null = against the planet
-            public bool NeedsChoice;
+            public GameEntity_Squad Target; // null = against the planet; for a target-menu hack, the chosen target
         }
 
-        private static bool NeedsChoice( HackingType t ) =>
-            t.ChooseASpecificShipLineToGrant || t.ChooseASpecificShipLineToIncreaseCount ||
-            t.ChooseASpecificPlanetToTarget || t.ChooseASpecificNecropolisToTarget ||
-            t.ChooseASpecificApkalluStructureToTarget || t.Implementation.GetDoesHackRequireASinglularChoiceFromASubmenu();
+        /// <summary>Sabotage and the like: the sidebar entry opens a list of targets, each an ordinary hack of that target.</summary>
+        private static bool IsTargetMenu( HackingType t ) => t.Implementation is HackingImplementation_WithTargetMenu;
+
+        /// <summary>Picks one ship line from the target's ShipGrantsList; passed as the command's RelatedString.</summary>
+        private static bool IsShipLineChoice( HackingType t ) => t.ChooseASpecificShipLineToGrant;
+
+        private static bool Unsupported( HackingType t ) =>
+            !IsShipLineChoice( t ) && !IsTargetMenu( t ) &&
+            ( t.ChooseASpecificShipLineToIncreaseCount || t.ChooseASpecificPlanetToTarget || t.ChooseASpecificNecropolisToTarget ||
+              t.ChooseASpecificApkalluStructureToTarget || t.Implementation.GetDoesHackRequireASinglularChoiceFromASubmenu() );
 
         private static bool Hidden( Hackable h ) =>
             h == Hackable.AlreadyHasBeenHacked_Hide || h == Hackable.NeverCanBeHacked_Hide || h == Hackable.NotSureIfHasBeenHackedHacked_Hide;
 
-        /// <summary>The same list as the hacking sidebar (Window_InGameSidebarHacking.OnUpdateHacking).</summary>
+        private static bool VisibleTo( GameEntity_Squad s, Faction me ) =>
+            s != null && ( s.PlanetFaction?.Faction == me || s.GetShouldBeVisibleBasedOnPlanetIntel() );
+
+        /// <summary>The same list as the hacking sidebar (Window_InGameSidebarHacking.OnUpdateHacking), with target menus expanded.</summary>
         private static SCG.List<HackOption> ListHacks( Planet planet, Faction me )
         {
             var result = new SCG.List<HackOption>();
             if ( !StateExporter.Explored( planet ) ) return result;
             var singles = new SCG.HashSet<HackingType>();
+            var menuDone = new SCG.HashSet<HackingType>();
             foreach ( GameEntity_Squad entity in planet.Squads( EntityRollupType.Hackable ) )
             {
-                if ( entity.PlanetFaction.Faction != me && !entity.GetShouldBeVisibleBasedOnPlanetIntel() ) continue;
+                if ( !VisibleTo( entity, me ) ) continue;
                 foreach ( HackingType type in entity.TypeData.GetListOfHacks() )
                 {
                     if ( HackingUtils.GetShouldSkipHackOnSidebar( type, me, planet ) ) continue;
@@ -569,7 +718,8 @@ namespace LLMBridge
                     if ( type.OnlyShowOncePerPlanetWithMultipleEntitiesGrantingThis && !singles.Add( type ) ) continue;
                     GameEntity_Squad hacker = type.UseClosestHackerForCheck ? HackingUtils.GetPreferredHacker( entity, type, planet, false ) : null;
                     if ( Hidden( type.Implementation.GetCanBeHacked( entity, hacker, entity.Planet, me, type, string.Empty, -1, out string _ ) ) ) continue;
-                    result.Add( new HackOption { Type = type, Target = entity, NeedsChoice = NeedsChoice( type ) } );
+                    if ( IsTargetMenu( type ) ) { if ( menuDone.Add( type ) ) AddMenuTargets( result, type, planet, me ); }
+                    else result.Add( new HackOption { Type = type, Target = entity } );
                 }
             }
             foreach ( HackingType type in HackingTypeTable.Instance.Rows )
@@ -579,28 +729,98 @@ namespace LLMBridge
                 if ( type.OnlyShowOncePerPlanetWithMultipleEntitiesGrantingThis && !singles.Add( type ) ) continue;
                 GameEntity_Squad hacker = type.UseClosestHackerForCheck ? HackingUtils.GetPreferredHacker( null, type, planet, false ) : null;
                 if ( Hidden( type.Implementation.GetCanBeHacked( null, hacker, planet, me, type, string.Empty, -1, out string _ ) ) ) continue;
-                result.Add( new HackOption { Type = type, Target = null, NeedsChoice = NeedsChoice( type ) } );
+                if ( IsTargetMenu( type ) ) { if ( menuDone.Add( type ) ) AddMenuTargets( result, type, planet, me ); }
+                else result.Add( new HackOption { Type = type, Target = null } );
             }
             return result;
         }
 
+        /// <summary>The submenu's items (HackingImplementation_WithTargetMenu.PopulateItemsToShow), one option each.</summary>
+        private static void AddMenuTargets( SCG.List<HackOption> result, HackingType type, Planet planet, Faction me )
+        {
+            var tmp = GameEntity_Squad.GetTemporarySquadList( "LLMBridge-hackMenuTargets", 10f );
+            if ( tmp == null ) return;
+            try
+            {
+                HackingUtils.GetListOfTargetsForHackForPlanet( tmp, planet, me, type );
+                for ( int i = 0; i < tmp.Count; i++ )
+                {
+                    GameEntity_Squad t = tmp[i].GetSquad();
+                    if ( !VisibleTo( t, me ) ) continue;
+                    result.Add( new HackOption { Type = type, Target = t } );
+                }
+            }
+            finally { GameEntity_Squad.ReleaseTemporarySquadList( tmp ); }
+        }
+
+        private static Planet At( HackOption h, Planet planet ) => h.Target?.Planet ?? planet;
+
         private static string CanDo( HackOption h, Planet planet )
         {
-            if ( h.NeedsChoice ) return "needs a choice from a submenu; not supported by the bridge yet";
+            if ( Unsupported( h.Type ) ) return "needs a choice from a submenu the bridge doesn't support yet";
+            Planet at = At( h, planet );
             string reason = string.Empty;
-            if ( !HackingUtils.CalculateCanDoThisHack( ref reason, h.Target, planet, h.Type ) )
+            if ( !HackingUtils.CalculateCanDoThisHack( ref reason, h.Target, at, h.Type ) )
                 return string.IsNullOrEmpty( reason ) ? "not possible right now" : StateExporter.Clean( reason );
+            if ( IsTargetMenu( h.Type ) )
+            {
+                var impl = (HackingImplementation_WithTargetMenu)h.Type.Implementation;
+                if ( impl.GetCanHackForThisItem( h.Target, out string r, null, at, h.Type ) != Hackable.CanBeHacked )
+                    return string.IsNullOrEmpty( r ) ? "not possible for this target" : StateExporter.Clean( r );
+            }
             return null;
         }
 
+        /// <summary>Why this hacker can't do this hack with this choice, or null (Window_HackChoicesSidebarPopout.GetCanHackForThisLine).</summary>
+        private static string CanDoWith( HackOption h, Planet planet, GameEntity_Squad hacker, string choice )
+        {
+            if ( hacker == null ) return "no hacker available";
+            Hackable res = h.Type.Implementation.GetCanBeHacked( h.Target, hacker, At( h, planet ), hacker.GetFactionOrNull_Safe() ?? Me, h.Type,
+                choice ?? string.Empty, -1, out string r );
+            if ( res == Hackable.CanBeHacked ) return null;
+            return string.IsNullOrEmpty( r ) ? "not possible" : StateExporter.Clean( r );
+        }
+
+        private static GameEntity_Squad DefaultHacker( HackOption h, Planet planet ) =>
+            HackingUtils.CalculateHackerForHack( h.Target, At( h, planet ), h.Type, false );
+
         private static void WriteHackCost( JsonWriter w, HackOption h, Planet planet )
         {
+            Planet at = At( h, planet );
             if ( h.Type.GetIsPerSecondStyleCost() )
-                w.Prop( "hacking_per_s", h.Type.GetPerSecondCostToHack( h.Target, planet ).IntValue );
+                w.Prop( "hacking_per_s", h.Type.GetPerSecondCostToHack( h.Target, at ).IntValue );
             else
-                w.Prop( "hacking_cost", h.Type.GetLumpSumCostToHack( h.Target, planet ).IntValue );
-            w.Prop( "duration_s", h.Type.GetEffectiveHackDuration( h.Target, planet ) );
+                w.Prop( "hacking_cost", h.Type.GetLumpSumCostToHack( h.Target, at ).IntValue );
+            w.Prop( "duration_s", h.Type.GetEffectiveHackDuration( h.Target, at ) );
             if ( h.Type.AIPOnCompletion > 0 ) w.Prop( "aip_on_completion", h.Type.AIPOnCompletion );
+        }
+
+        /// <summary>The ship lines a grant hack offers, as the choice popout shows them (count and strength at your mark).</summary>
+        private static void WriteShipLineChoices( JsonWriter w, HackOption h, Planet planet, GameEntity_Squad hacker, Faction me )
+        {
+            if ( !string.IsNullOrEmpty( h.Type.ChoiceText ) ) w.Prop( "choice_text", StateExporter.Clean( h.Type.ChoiceText ) );
+            w.Key( "choices" ).BeginArray();
+            if ( h.Target != null )
+                for ( int j = 0; j < h.Target.ShipGrantsList.Count; j++ )
+                {
+                    ShipLineEntry entry = h.Target.ShipGrantsList[j];
+                    GameEntityTypeData td = entry?.TypeData;
+                    if ( td == null ) continue;
+                    w.BeginObject().Prop( "choice", td.InternalName ).Prop( "name", Name( td ) );
+                    GameEntityTypeData.MarkLevelStats stats = td.MarkStatsFor( me.GetGlobalMarkLevelForShipLine( td ) );
+                    if ( stats != null && hacker != null )
+                    {
+                        int num = entry.GetNumShipsForHackAndHacker( hacker, h.Type );
+                        int cap = td.MarkScaleStyle.GetResultingCapFromSquadCapMultiplierList_WhenYouKnowBaseCap( td, num, num, stats.MarkLevel );
+                        w.Prop( "mark", (int)stats.MarkLevel.Ordinal ).Prop( "ships", cap )
+                         .Prop( "strength", StateExporter.Str( cap * stats.StrengthPerSquad_CalculatedWithNullFleetMembership ) );
+                    }
+                    string why = CanDoWith( h, planet, hacker, td.InternalName );
+                    w.Prop( "can", why == null );
+                    if ( why != null ) w.Prop( "reason", why );
+                    w.EndObject();
+                }
+            w.EndArray();
         }
 
         public static void WriteHacks( JsonWriter w, JsonArgs a )
@@ -639,15 +859,53 @@ namespace LLMBridge
                 w.BeginObject()
                     .Prop( "hack_id", h.Type.InternalName )
                     .Prop( "hack", StateExporter.Clean( h.Type.GetDisplayName() ) );
-                if ( h.Target != null ) w.Prop( "target_id", h.Target.PrimaryKeyID ).Prop( "target", Name( h.Target.TypeData ) );
+                if ( h.Target != null )
+                {
+                    w.Prop( "target_id", h.Target.PrimaryKeyID ).Prop( "target", Name( h.Target.TypeData ) );
+                    Faction tf = h.Target.GetFactionOrNull_Safe();
+                    if ( tf != null && tf != me ) w.Prop( "target_faction", tf.FactionIndex );
+                }
                 else w.Prop( "target", "planet" );
                 WriteHackCost( w, h, planet );
                 string why = CanDo( h, planet );
+                GameEntity_Squad hacker = DefaultHacker( h, planet );
+                if ( hacker != null ) w.Prop( "default_hacker_id", hacker.PrimaryKeyID ).Prop( "default_hacker", Name( hacker.TypeData ) );
+                if ( IsShipLineChoice( h.Type ) )
+                {
+                    w.Prop( "needs_choice", true );
+                    WriteShipLineChoices( w, h, planet, hacker, me );
+                }
                 w.Prop( "can_hack", why == null );
                 if ( why != null ) w.Prop( "reason", why );
                 w.EndObject();
             }
             w.EndArray().EndObject();
+        }
+
+        private static bool IsBattlestation( GameEntity_Squad s ) =>
+            s.TypeData.SpecialType == SpecialEntityType.BattlestationBasic || s.TypeData.SpecialType == SpecialEntityType.BattlestationCitadel;
+
+        /// <summary>A hacker named by fleet, checked against the same rules GetPreferredHacker applies.</summary>
+        private static GameEntity_Squad ChosenHacker( JsonArgs a, HackOption opt, Planet planet, Faction me )
+        {
+            Fleet fleet = StateExporter.FindMyFleet( a, "hacker" );
+            GameEntity_Squad hacker = fleet.Centerpiece.GetSquad();
+            string fname = StateExporter.Clean( fleet.GetName() );
+            if ( hacker == null ) throw new BridgeError( "cannot_hack", fname + " has no flagship or station" );
+            HackingType t = opt.Type;
+            if ( t.HackerMustBeBattlestation && !IsBattlestation( hacker ) )
+                throw new BridgeError( "cannot_hack", "this hack needs a battlestation or citadel as the hacker" );
+            if ( !t.HackerMustBeBattlestation && IsBattlestation( hacker ) && !t.HackerCanBeBattlestation )
+                throw new BridgeError( "cannot_hack", "a battlestation can't do this hack" );
+            if ( hacker.TypeData.SpecialType == SpecialEntityType.MobileSupportFleetFlagship && !t.HackerCanBeSupportFleet )
+                throw new BridgeError( "cannot_hack", "a support fleet can't do this hack" );
+            Planet at = At( opt, planet );
+            if ( hacker.Planet != at )
+            {
+                bool remoteOk = !t.LocalHackerRequired && hacker == me.GetFirstMatching( EntityRollupType.KingUnitsOnly, false, false );
+                if ( !remoteOk ) throw new BridgeError( "cannot_hack", fname + " must be at " + at.Name + " to hack there" );
+            }
+            return hacker;
         }
 
         public static Deferred Hack( JsonArgs a )
@@ -663,27 +921,56 @@ namespace LLMBridge
                                                          ( targetId < 0 || ( h.Target != null && h.Target.PrimaryKeyID == targetId ) ) );
             if ( list.Count == 0 )
                 throw new BridgeError( "not_hackable", "no hack '" + want + "'" + ( targetId >= 0 ? " against " + targetId : "" ) + " at " + planet.Name + " (see get_hacks)" );
-            if ( list.Count > 1 && targetId < 0 )
+            if ( list.Count > 1 )
                 throw new BridgeError( "ambiguous", "several targets for '" + want + "'; pass 'target' (" +
-                    string.Join( ", ", list.ConvertAll( h => h.Target?.PrimaryKeyID.ToString() ?? "planet" ) ) + ")" );
+                    string.Join( ", ", list.ConvertAll( h => h.Target != null ? h.Target.PrimaryKeyID + " " + Name( h.Target.TypeData ) : "planet" ) ) + ")" );
             HackOption opt = list[0];
+            Planet at = At( opt, planet );
             string why = CanDo( opt, planet );
             if ( why != null ) throw new BridgeError( "cannot_hack", why );
 
-            GameEntity_Squad hacker = HackingUtils.CalculateHackerForHack( opt.Target, planet, opt.Type, false );
-            if ( hacker == null ) throw new BridgeError( "cannot_hack", "no hacker available at " + planet.Name );
+            // the ship line to take, for grant hacks
+            string choice = null, choiceName = null;
+            if ( IsShipLineChoice( opt.Type ) )
+            {
+                string wantChoice = a.Str( "choice" );
+                var names = new SCG.List<string>();
+                if ( opt.Target != null )
+                    foreach ( ShipLineEntry e in opt.Target.ShipGrantsList )
+                    {
+                        if ( e?.TypeData == null ) continue;
+                        names.Add( e.TypeData.InternalName );
+                        if ( choice == null && Matches( wantChoice, e.TypeData.InternalName, e.TypeData.DisplayName ) )
+                        { choice = e.TypeData.InternalName; choiceName = Name( e.TypeData ); }
+                    }
+                if ( string.IsNullOrEmpty( wantChoice ) )
+                    throw new BridgeError( "missing_argument", "this hack needs 'choice', one of: " + string.Join( ", ", names ) );
+                if ( choice == null )
+                    throw new BridgeError( "bad_argument", "no choice '" + wantChoice + "'; one of: " + string.Join( ", ", names ) );
+            }
+            else if ( a.Has( "choice" ) )
+                throw new BridgeError( "bad_argument", "this hack takes no 'choice'" );
 
+            GameEntity_Squad hacker = a.Has( "hacker" ) ? ChosenHacker( a, opt, planet, me ) : DefaultHacker( opt, planet );
+            if ( hacker == null ) throw new BridgeError( "cannot_hack", "no hacker available at " + at.Name );
+            string whyNot = CanDoWith( opt, planet, hacker, choice );
+            if ( whyNot != null ) throw new BridgeError( "cannot_hack", whyNot );
+
+            // the payload HackingUtils.TryDoHack builds
             GameCommand cmd = Create( BaseGameCommand.Code.SetActiveHack );
             cmd.RelatedString2 = opt.Type.InternalName;
             cmd.RelatedEntityIDs.Add( hacker.PrimaryKeyID );
             cmd.RelatedIntegers4.Add( opt.Type.HackIsAgainstPlanet ? -1 : opt.Target.PrimaryKeyID );
-            cmd.RelatedIntegers4.Add( planet.Index );
+            cmd.RelatedIntegers4.Add( at.Index );
+            if ( choice != null ) cmd.RelatedString = choice;
             Queue( cmd );
 
             int hackerId = hacker.PrimaryKeyID;
-            CameraDirector.Request( planet, ShotKind.Order, "hacking at " + planet.Name );
-            BridgeBehaviour.Log( "cmd hack " + opt.Type.InternalName + " at " + planet.Name + " [" + planet.Index + "] target " +
-                                 ( opt.Target != null ? opt.Target.PrimaryKeyID + " " + Name( opt.Target.TypeData ) : "planet" ) + " by " + hackerId );
+            string hackerName = Name( hacker.TypeData );
+            CameraDirector.Request( at, ShotKind.Order, "hacking at " + at.Name );
+            BridgeBehaviour.Log( "cmd hack " + opt.Type.InternalName + " at " + at.Name + " [" + at.Index + "] target " +
+                                 ( opt.Target != null ? opt.Target.PrimaryKeyID + " " + Name( opt.Target.TypeData ) : "planet" ) +
+                                 ( choice != null ? " choice " + choice : "" ) + " by " + hackerId + " " + hackerName );
             return new Deferred
             {
                 Done = () => World_AIW2.Instance.GetEntityByID_Squad( hackerId )?.ActiveHack == opt.Type,
@@ -692,9 +979,10 @@ namespace LLMBridge
                     w.BeginObject()
                         .Prop( "hack_id", opt.Type.InternalName )
                         .Prop( "hack", StateExporter.Clean( opt.Type.GetDisplayName() ) )
-                        .Prop( "planet", planet.Index )
-                        .Prop( "hacker_id", hackerId );
-                    if ( opt.Target != null ) w.Prop( "target_id", opt.Target.PrimaryKeyID );
+                        .Prop( "planet", at.Index )
+                        .Prop( "hacker_id", hackerId ).Prop( "hacker", hackerName );
+                    if ( opt.Target != null ) w.Prop( "target_id", opt.Target.PrimaryKeyID ).Prop( "target", Name( opt.Target.TypeData ) );
+                    if ( choice != null ) w.Prop( "choice", choice ).Prop( "choice_name", choiceName );
                     WriteHackCost( w, opt, planet );
                     w.Prop( "verified", !timedOut );
                     if ( timedOut ) w.Prop( "note", "queued, but the hack hadn't started within 3 s" );

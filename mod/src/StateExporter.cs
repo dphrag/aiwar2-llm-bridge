@@ -350,6 +350,33 @@ namespace LLMBridge
             {
                 int captureAip = mine.AIPLeftFromCommandStation + mine.AIPLeftFromWarpGate;
                 if ( captureAip > 0 ) w.Prop( "capture_aip", captureAip );
+                if ( mine.GetPlanetFactionBooleanFlag( PlanetFactionBooleanFlag.TryToCapture ) ) w.Prop( "try_to_capture", true );
+                if ( mine.GetPlanetFactionBooleanFlag( PlanetFactionBooleanFlag.DoNotPathThrough ) ) w.Prop( "avoid", true );
+            }
+        }
+
+        /// <summary>Why neutral units here aren't being claimed (MetalFlowPlanning.GetIsClaimingBlockedOn), or null.</summary>
+        public static string ClaimBlocker( Planet p )
+        {
+            if ( p.GetControllingFactionType() != FactionType.Player ) return "planet_not_yours";
+            if ( p.GetNumberIn( FactionType.AI, EntityRollupType.BlocksEnemyClaimFlows, false, false ) > 0 ) return "ai_units_block_claiming";
+            return null;
+        }
+
+        /// <summary>
+        /// How my ships treat a hostile unit when not ordered at it (GameEntity_Squad.GetDamageForbiddenToThisTargetByTargetingRules):
+        /// null = they shoot it anyway.
+        /// </summary>
+        public static string TargetHint( GameEntityTypeData t, PlanetFaction mine )
+        {
+            switch ( t.TargetTypeForPlayer )
+            {
+                case PlayerTargetType.AutotargetIfTakingPlanet:
+                    return mine != null && mine.GetPlanetFactionBooleanFlag( PlanetFactionBooleanFlag.TryToCapture ) ? null : "needs_try_to_capture";
+                case PlayerTargetType.NeverAutotargetButAllowManualTarget: return "attack_order_only";
+                case PlayerTargetType.NeverTarget: return "never";
+                case PlayerTargetType.MinorFactionNeverTarget: return "never";
+                default: return null;
             }
         }
 
@@ -398,6 +425,14 @@ namespace LLMBridge
             if ( hackingLeft > 0 ) w.Prop( "hacking_left", hackingLeft );
             int scienceLeft = p.GetScienceLeftForHumans().IntValue;
             if ( scienceLeft > 0 ) w.Prop( "science_left", scienceLeft );
+
+            PlanetFaction myFlags = p.GetPlanetFactionForFaction( me );
+            if ( myFlags != null )
+                w.Key( "my_flags" ).BeginObject()
+                    .Prop( "try_to_capture", myFlags.GetPlanetFactionBooleanFlag( PlanetFactionBooleanFlag.TryToCapture ) )
+                    .Prop( "do_not_path_through", myFlags.GetPlanetFactionBooleanFlag( PlanetFactionBooleanFlag.DoNotPathThrough ) )
+                    .EndObject();
+            string claimBlocker = ClaimBlocker( p );
 
             // group visible entities by faction, then by type and mark
             var byFaction = new SCG.Dictionary<int, FactionGroups>();
@@ -475,11 +510,17 @@ namespace LLMBridge
                         int wait = myPF == null ? 0 : g.First.GetRemainingSecondsBeforeCanClaim( myPF );
                         if ( wait > 0 ) w.Prop( "wait_s", wait );
                         if ( t.EnergyUsage > 0 ) w.Prop( "energy", t.EnergyUsage );
+                        // claiming is automatic (a metal flow) once nothing blocks it
+                        w.Prop( "status", claimBlocker ?? ( wait > 0 ? "waiting" : "automatic" ) );
                         w.EndObject();
                     }
+                    string hint = null;
+                    if ( !isMine && fg.Faction.GetIsHostileTowards( me ) ) hint = TargetHint( t, myFlags );
+                    if ( hint != null ) w.Prop( "target", hint );
                     bool wantIds = isMine
                         ? ( t.IsFleetLeader || t.IsCommandStation )
-                        : ( g.Claimable || ( ( !t.IsMobile || t.IsFleetLeader ) && g.Ids.Count <= 5 ) );
+                        : ( g.Claimable || ( ( !t.IsMobile || t.IsFleetLeader ) && g.Ids.Count <= 5 ) ||
+                            ( hint != null && hint != "never" && g.Ids.Count <= 20 ) );
                     if ( wantIds )
                     {
                         w.Key( "ids" ).BeginArray();
