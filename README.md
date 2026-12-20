@@ -2,18 +2,18 @@
 
 Lets an LLM (Claude) play AI War 2 through structured data instead of screenshots: an
 in-game mod exposes the game state and takes orders over a localhost socket, and
-an MCP server (Phase 4) wraps that as tools.
+an MCP server wraps that as tools.
 
 ```
-Claude ──stdio── MCP server (Phase 4) ──TCP 127.0.0.1:39871── LLMBridge mod (in the game)
+Claude ──stdio── MCP server ──TCP 127.0.0.1:39871── LLMBridge mod (in the game)
                                         one JSON object per line
 ```
 
 | Phase | Status |
 |---|---|
 | 2. State export mod | done |
-| 3. Commands (pause, move, build, hack…) | built, testing |
-| 4. MCP server + readable logs | to do |
+| 3. Commands (pause, move, build, hack…) | done |
+| 4. MCP server + readable logs | done |
 
 ## Layout
 
@@ -22,6 +22,8 @@ mod/LLMBridge.csproj     builds LLMBridge.dll against the game's own DLLs
 mod/src/                 C# source
 mod/xml/                 mod folder contents (ModDetails.txt, hook/setting XML)
 scripts/deploy.sh        build + install into <game>/XMLMods/LLMBridge
+mcp-server/              MCP server (Node/TypeScript, stdio)
+.mcp.json                registers it for Claude Code started in this folder
 tools/bridge.py          send one request from the command line
 ```
 
@@ -57,6 +59,58 @@ cat "/mnt/c/Program Files (x86)/Steam/steamapps/common/AI War 2/PlayerData/LLMBr
 | Enable LLM Bridge | on | opens/closes the socket |
 | LLM Bridge Port | 39871 | localhost only |
 | Snapshot Interval (s) | 10 | writes `PlayerData/LLMBridge/state.json`; 0 = off |
+| Hide 'Game Not In Focus' Notice | on | hides the red notice at the top right while the game window isn't focused |
+
+## Connecting Claude (MCP server)
+
+The MCP server runs where Claude Code runs and talks to the mod over
+`127.0.0.1:39871`. It speaks MCP over stdio only and opens no listening port of its own.
+WSL reaches the game's localhost because WSL uses mirrored networking (`networkingMode=mirrored`
+in `.wslconfig`).
+
+```bash
+cd mcp-server && npm install && npm run build && cd ..
+```
+
+**Claude Code, in this folder:** `.mcp.json` already registers it as `aiwar2`; start `claude`
+here and approve the server when asked. Check with `/mcp`.
+
+**Claude Code, from anywhere:**
+
+```bash
+claude mcp add --scope user aiwar2 -- node /path/to/aiwar2-llm-bridge/mcp-server/dist/index.js
+```
+
+**Claude Desktop (Windows):** the server also runs on Windows Node (20 or newer), since it only
+needs `127.0.0.1`. Build it there and add to `claude_desktop_config.json`:
+`"aiwar2": {"command": "node", "args": ["C:\\path\\to\\mcp-server\\dist\\index.js"]}`.
+
+Environment: `LLMBRIDGE_PORT` (default 39871), `LLMBRIDGE_LOG_DIR` (default `logs/` in this repo).
+
+**Tools:** `get_status`, `get_game_state`, `get_planet_detail`, `get_fleet`, `get_buildables`,
+`get_hacks`, `get_techs` (reads); `pause`, `unpause`, `advance`, `set_speed`, `move_fleet`,
+`stop_fleet`, `build`, `hack`, `unlock_tech` (orders). They map one-to-one onto the protocol
+ops below. The server also sends Claude a short briefing (fog of war, strength units, AIP, the
+pause / order / advance rhythm).
+
+### Activity log (for humans and stream overlays)
+
+Every state read and order is logged to `logs/`:
+
+| File | |
+|---|---|
+| `activity-YYYY-MM-DD.log` | one readable line per call, appended |
+| `activity-YYYY-MM-DD.jsonl` | the same events with full arguments and the game's reply |
+| `overlay.txt` | the last 8 readable lines, rewritten after each call: point an OBS *Text (GDI+)* source at it with "Read from file" |
+
+```
+18:52:33  READ   looked at Bal (permanently_watched): Natural Objects 1, AI Sentinels 3.7, Nanocaust 5.9  [4.8 ms, t=0:24]
+18:52:33  ORDER  build Engineer at Ahnit (Ahnit Cmd)  REFUSED cannot_build: Engineer: FactionDoesNotHaveEnoughCap
+18:52:33  ORDER  stopped Classic Fleet at Ahnit  [292.8 ms, t=0:24]
+```
+
+Times are local; `t=` is game time. Planet and fleet names come from the last `get_game_state`.
+The mod keeps its own log of orders and refusals in `PlayerData/LLMBridge/bridge.log`.
 
 ## Protocol
 

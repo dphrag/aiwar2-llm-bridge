@@ -1,0 +1,203 @@
+#!/usr/bin/env node
+// MCP server (stdio) for AI War 2: wraps the LLMBridge mod's localhost socket as tools and
+// logs every state read and order to a readable activity log.
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+import { BridgeClient, HOST } from "./bridge.js";
+import { ActivityLog, type Kind } from "./log.js";
+
+const VERSION = "0.1.0";
+const here = path.dirname(fileURLToPath(import.meta.url));
+const port = Number(process.env.LLMBRIDGE_PORT ?? 39871);
+const logDir = process.env.LLMBRIDGE_LOG_DIR ?? path.resolve(here, "..", "..", "logs");
+
+if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+  process.stderr.write(`LLMBRIDGE_PORT must be 1024-65535, got ${process.env.LLMBRIDGE_PORT}\n`);
+  process.exit(1);
+}
+
+const bridge = new BridgeClient(port);
+const log = new ActivityLog(logDir);
+
+const INSTRUCTIONS = `You are playing AI War 2 (a grand-strategy RTS against an AI that reacts to how threatening you are) through a mod that exposes the game as data. You only see what the player could see: unexplored planets show just their name and links, and enemy data on unwatched planets can be stale.
+
+Conventions:
+- Planets are given by index ("i" in get_game_state) or by name; fleets by id or name. Unit and entity ids come from get_planet_detail.
+- Strength numbers are the game's displayed strength (raw / 1000). Metal, science and hacking are raw amounts.
+- AIP (AI Progress) is how angry the AI is. Capturing planets (destroying their command station) and some hacks raise it; the AI's waves and reinforcements scale with it. Spend it deliberately.
+- The game runs in real time. Orders work while paused, so a good rhythm is: pause, look, give orders, then advance(seconds) to let time pass and come back paused.
+- Orders are checked before they are queued; a refusal says why. A reply with "verified": false means it was queued but the effect wasn't visible yet.
+- Start with get_game_state. Use get_planet_detail before attacking or building somewhere, get_buildables / get_hacks / get_techs before spending.`;
+
+const server = new McpServer({ name: "aiwar2-bridge", version: VERSION }, { instructions: INSTRUCTIONS });
+
+type Args = Record<string, unknown>;
+
+/** Calls the mod, logs the call, and turns the reply into a tool result. */
+async function call(kind: Kind, op: string, args: Args = {}, timeoutMs?: number) {
+  // Drop undefined optional args so the mod sees them as absent.
+  const clean: Args = {};
+  for (const [k, v] of Object.entries(args)) if (v !== undefined) clean[k] = v;
+  try {
+    const reply = await bridge.request(op, clean, timeoutMs);
+    log.call(kind, op, clean, reply);
+    if (!reply.ok) {
+      return { isError: true, content: [{ type: "text" as const, text: `${reply.error?.code}: ${reply.error?.message}` }] };
+    }
+    let result = reply.result;
+    if (kind === "ORDER" && result && typeof result === "object" && reply.game_second !== undefined)
+      result = { ...result, game_second: reply.game_second };
+    return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
+  } catch (e) {
+    log.call(kind, op, clean, null, e as Error);
+    return { isError: true, content: [{ type: "text" as const, text: (e as Error).message }] };
+  }
+}
+
+const planet = z.union([z.number().int(), z.string()]).describe("Planet index (\"i\" in get_game_state) or name");
+const fleet = z.union([z.number().int(), z.string()]).describe("Fleet id or name (from get_game_state's fleets)");
+const read = { readOnlyHint: true, openWorldHint: false } as const;
+const order = { readOnlyHint: false, destructiveHint: false, openWorldHint: false } as const;
+
+// ---------------------------------------------------------------- reads
+
+server.registerTool("get_status", {
+  title: "Bridge status",
+  description: "Whether the game is reachable and in a game, paused or running, current game second. Cheap; works from the main menu.",
+  annotations: read,
+}, () => call("READ", "status"));
+
+server.registerTool("get_game_state", {
+  title: "Game state overview",
+  description: "Compact overview (~2-3k tokens): time and pause state, resources (metal, energy, science, hacking), AIP, threat, " +
+    "incoming waves you've been warned about, factions and stances, your fleets (id, planet, destination, strength), and every planet: " +
+    "name, links, intel level; for explored planets also owner, mark, your/allied/enemy strength and the AIP cost to capture.",
+  annotations: read,
+}, () => call("READ", "get_state"));
+
+server.registerTool("get_planet_detail", {
+  title: "Planet detail",
+  description: "Everything visible at one planet: units grouped by faction, type and mark (count, strength, structure or mobile), " +
+    "ids for command stations, guard posts and other targets, capturable (claimable) units with their metal cost, cloaked enemies as a count, " +
+    "and hacking/science still available there.",
+  inputSchema: { planet },
+  annotations: read,
+}, (a) => call("READ", "get_planet", a));
+
+server.registerTool("get_fleet", {
+  title: "Fleet detail",
+  description: "One of your fleets: location, destination, strength, and its ship lines (type, mark, count, cap).",
+  inputSchema: { fleet },
+  annotations: read,
+}, (a) => call("READ", "get_fleet", a));
+
+server.registerTool("get_buildables", {
+  title: "Build menu at a planet",
+  description: "What you can build at a planet: each line's type_id, mark, metal each, owning fleet, built/cap, and can_build with a reason. " +
+    "Command stations appear when you have a mobile fleet flagship at a planet without one.",
+  inputSchema: { planet },
+  annotations: read,
+}, (a) => call("READ", "get_buildables", a));
+
+server.registerTool("get_hacks", {
+  title: "Hacks at a planet",
+  description: "Hacks available at a planet (hack_id, target id, hacking point cost or cost per second, duration, AIP on completion, can_hack with a reason), " +
+    "plus your hacks already running against it with progress.",
+  inputSchema: { planet },
+  annotations: read,
+}, (a) => call("READ", "get_hacks", a));
+
+server.registerTool("get_techs", {
+  title: "Technologies",
+  description: "Tech upgrades (tech_id, current level, science cost of the next level, can_unlock with a reason) and your science. " +
+    "By default only techs that help something you have.",
+  inputSchema: { all: z.boolean().optional().describe("Include techs that help none of your current fleets") },
+  annotations: read,
+}, (a) => call("READ", "get_techs", a));
+
+// ---------------------------------------------------------------- orders
+
+server.registerTool("pause", {
+  title: "Pause", description: "Pause the game. Orders still work while paused.", annotations: order,
+}, () => call("ORDER", "pause"));
+
+server.registerTool("unpause", {
+  title: "Unpause", description: "Unpause the game (it keeps running in real time until paused).", annotations: order,
+}, () => call("ORDER", "unpause"));
+
+server.registerTool("advance", {
+  title: "Let time pass",
+  description: "Unpause, let the game run for this many game seconds, then pause again. Returns when done. Use it to see what your orders did.",
+  inputSchema: { seconds: z.number().int().min(1).max(600).describe("Game seconds to run (1-600)") },
+  annotations: order,
+}, (a) => call("ORDER", "advance", a, Math.max(30_000, a.seconds * 5_000 + 30_000)));
+
+server.registerTool("set_speed", {
+  title: "Game speed",
+  description: "Set game speed relative to normal: 0 = normal, positive = faster, negative = slower. The reply gives the allowed range.",
+  inputSchema: { offset: z.number().int().describe("Speed offset from normal (0)") },
+  annotations: order,
+}, (a) => call("ORDER", "set_speed", a));
+
+server.registerTool("move_fleet", {
+  title: "Move a fleet",
+  description: "Send every ship of one of your mobile fleets to a planet, pathing through wormholes. Ships that arrive fight whatever is hostile there. " +
+    "Moving a fleet to the planet it is already at cancels its move.",
+  inputSchema: { fleet, planet },
+  annotations: order,
+}, (a) => call("ORDER", "move_fleet", a));
+
+server.registerTool("stop_fleet", {
+  title: "Stop a fleet",
+  description: "Cancel a fleet's move orders; ships in transit stop at the planet they're on.",
+  inputSchema: { fleet },
+  annotations: order,
+}, (a) => call("ORDER", "stop_fleet", a));
+
+server.registerTool("build", {
+  title: "Build",
+  description: "Build at a planet from its build menu (see get_buildables): fills that fleet line up to its cap, and the game picks positions; " +
+    "or places a command station to claim a planet that has none (on an AI planet, its command station must be destroyed first, which is what raises AIP). " +
+    "Units self-build as metal flows in.",
+  inputSchema: {
+    planet,
+    type: z.string().describe("type_id (or display name) from get_buildables"),
+    fleet: z.number().int().optional().describe("Fleet id, when several fleets offer the same type"),
+  },
+  annotations: order,
+}, (a) => call("ORDER", "build", a));
+
+server.registerTool("hack", {
+  title: "Start a hack",
+  description: "Start a hack at a planet (see get_hacks for hack_id, targets and costs). Spends hacking points; some hacks add AIP or provoke an AI response.",
+  inputSchema: {
+    planet,
+    hack: z.string().describe("hack_id (or name) from get_hacks"),
+    target: z.number().int().optional().describe("Target entity id, when the hack has several targets"),
+  },
+  annotations: order,
+}, (a) => call("ORDER", "hack", a));
+
+server.registerTool("unlock_tech", {
+  title: "Unlock a tech",
+  description: "Spend science on one level of a tech (see get_techs).",
+  inputSchema: { tech: z.string().describe("tech_id (or name) from get_techs") },
+  annotations: order,
+}, (a) => call("ORDER", "unlock_tech", a));
+
+// ---------------------------------------------------------------- run
+
+log.write("INFO", `MCP server ${VERSION} started (bridge ${HOST}:${port}, logs in ${logDir})`);
+await server.connect(new StdioServerTransport());
+
+const shutdown = () => {
+  log.write("INFO", "MCP server stopped");
+  bridge.close();
+  process.exit(0);
+};
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
+process.stdin.on("close", shutdown);

@@ -1,0 +1,154 @@
+// Activity log for humans (and stream overlays). Three files in the log directory:
+//   activity-YYYY-MM-DD.log    one readable line per state read / order, appended
+//   activity-YYYY-MM-DD.jsonl  the same events with full args and the bridge's reply
+//   overlay.txt                the last few readable lines, rewritten after each event
+import fs from "node:fs";
+import path from "node:path";
+import type { BridgeReply } from "./bridge.js";
+
+const OVERLAY_LINES = 8;
+
+export type Kind = "READ" | "ORDER" | "INFO";
+
+export interface Names { planets: Map<number, string>; fleets: Map<number, string> }
+
+const pad2 = (n: number) => String(n).padStart(2, "0");
+const localDate = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const localTime = (d: Date) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+
+export class ActivityLog {
+  private overlay: string[] = [];
+  readonly names: Names = { planets: new Map(), fleets: new Map() };
+
+  constructor(readonly dir: string) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  private file(ext: string, d: Date) { return path.join(this.dir, `activity-${localDate(d)}.${ext}`); }
+
+  /** One event: a readable line plus the JSONL record. Never throws. */
+  write(kind: Kind, text: string, record: Record<string, unknown> = {}) {
+    const now = new Date();
+    const line = `${localTime(now)}  ${kind.padEnd(5)}  ${text}`;
+    try {
+      fs.appendFileSync(this.file("log", now), line + "\n");
+      fs.appendFileSync(this.file("jsonl", now), JSON.stringify({ ts: now.toISOString(), kind, text, ...record }) + "\n");
+      this.overlay.push(line);
+      if (this.overlay.length > OVERLAY_LINES) this.overlay.shift();
+      const tmp = path.join(this.dir, "overlay.txt.tmp");
+      fs.writeFileSync(tmp, this.overlay.join("\n") + "\n");
+      fs.renameSync(tmp, path.join(this.dir, "overlay.txt"));
+    } catch (e) {
+      process.stderr.write(`activity log write failed: ${(e as Error).message}\n`);
+    }
+  }
+
+  planet(p: unknown): string {
+    if (typeof p === "number") return this.names.planets.get(p) ?? `planet ${p}`;
+    if (typeof p === "string" && /^\d+$/.test(p)) return this.names.planets.get(Number(p)) ?? `planet ${p}`;
+    return String(p);
+  }
+
+  fleet(f: unknown): string {
+    if (typeof f === "number") return this.names.fleets.get(f) ?? `fleet ${f}`;
+    if (typeof f === "string" && /^\d+$/.test(f)) return this.names.fleets.get(Number(f)) ?? `fleet ${f}`;
+    return String(f);
+  }
+
+  /** Remember planet and fleet names from a get_state reply, for readable lines later. */
+  learn(op: string, result: any) {
+    if (op !== "get_state" || !result) return;
+    for (const p of result.planets ?? []) this.names.planets.set(p.i, p.name);
+    for (const f of result.fleets ?? []) this.names.fleets.set(f.id, f.name);
+  }
+
+  /** Log a bridge call with a one-line summary of what happened. */
+  call(kind: Kind, op: string, args: Record<string, unknown>, reply: BridgeReply | null, err?: Error) {
+    let text: string;
+    if (err) text = `${describe(this, op, args)}  FAILED: ${err.message}`;
+    else if (!reply!.ok) text = `${describe(this, op, args)}  REFUSED ${reply!.error?.code}: ${reply!.error?.message}`;
+    else {
+      this.learn(op, reply!.result);
+      text = summarize(this, op, args, reply!.result);
+      if (reply!.result?.verified === false) text += "  (not confirmed yet)";
+    }
+    const extra = reply?.ms !== undefined ? `  [${reply.ms} ms${reply.game_second !== undefined ? `, t=${fmtGameTime(reply.game_second)}` : ""}]` : "";
+    this.write(kind, text + extra, { op, args, reply: reply ?? undefined, error: err?.message });
+  }
+}
+
+export function fmtGameTime(s: number): string {
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  return h > 0 ? `${h}:${pad2(m)}:${pad2(sec)}` : `${m}:${pad2(sec)}`;
+}
+
+const fmtNum = (n: number) =>
+  n >= 1e6 ? `${+(n / 1e6).toFixed(2)}M` : n >= 1e5 ? `${Math.round(n / 1e3)}k` : n >= 1e4 ? `${+(n / 1e3).toFixed(1)}k` : String(n);
+
+/** What was asked, for refusals and failures. */
+function describe(log: ActivityLog, op: string, a: Record<string, any>): string {
+  switch (op) {
+    case "move_fleet": return `move ${log.fleet(a.fleet)} to ${log.planet(a.planet)}`;
+    case "stop_fleet": return `stop ${log.fleet(a.fleet)}`;
+    case "build": return `build ${a.type} at ${log.planet(a.planet)}${a.fleet !== undefined ? ` (${log.fleet(a.fleet)})` : ""}`;
+    case "hack": return `hack ${a.hack} at ${log.planet(a.planet)}${a.target !== undefined ? ` on #${a.target}` : ""}`;
+    case "unlock_tech": return `unlock ${a.tech}`;
+    case "advance": return `advance ${a.seconds}s`;
+    case "set_speed": return `set speed ${a.offset}`;
+    case "get_planet": case "get_buildables": case "get_hacks": return `${op} ${log.planet(a.planet)}`;
+    case "get_fleet": return `get_fleet ${log.fleet(a.fleet)}`;
+    default: return op;
+  }
+}
+
+/** What happened, for successes. */
+function summarize(log: ActivityLog, op: string, a: Record<string, any>, r: any): string {
+  switch (op) {
+    case "get_state": {
+      const explored = (r.planets ?? []).filter((p: any) => p.intel !== "unexplored").length;
+      const waves = (r.waves ?? []).length;
+      return `looked at the galaxy: ${explored}/${(r.planets ?? []).length} planets explored, metal ${fmtNum(r.resources?.metal ?? 0)}, ` +
+        `science ${fmtNum(r.resources?.science ?? 0)}, AIP ${r.aip?.current}${waves ? `, ${waves} wave(s) incoming` : ""}`;
+    }
+    case "get_planet": {
+      const name = r.name ?? log.planet(a.planet);
+      const factions = (r.factions ?? []).map((f: any) => `${f.name} ${f.strength}`).join(", ");
+      return `looked at ${name}${r.intel ? ` (${r.intel})` : ""}${factions ? `: ${factions}` : ""}`;
+    }
+    case "get_fleet": return `looked at fleet ${r.name}: ${(r.lines ?? []).length} lines, strength ${r.strength}`;
+    case "get_buildables": {
+      const ok = (r.items ?? []).filter((i: any) => i.can_build).length;
+      return `checked the build menu at ${r.planet_name}: ${ok}/${(r.items ?? []).length} buildable`;
+    }
+    case "get_hacks": {
+      const ok = (r.options ?? []).filter((h: any) => h.can_hack).length;
+      return `checked hacks at ${r.planet_name}: ${ok}/${(r.options ?? []).length} possible, ${r.hacking_points} hacking points`;
+    }
+    case "get_techs": {
+      const ok = (r.techs ?? []).filter((t: any) => t.can_unlock).length;
+      return `checked techs: ${ok} affordable, ${fmtNum(r.science ?? 0)} science`;
+    }
+    case "status": return r.in_game ? `status: in game, ${r.paused ? "paused" : "running"}` : `status: not in a game (${r.reason})`;
+    case "pause": return r.changed ? "paused the game" : "pause (already paused)";
+    case "unpause": return r.changed ? "unpaused the game" : "unpause (already running)";
+    case "advance": return `let the game run ${fmtGameTime(r.from)} -> ${fmtGameTime(r.to)}${r.note ? ` (${r.note})` : ""}`;
+    case "set_speed": return `set game speed to ${r.speed_offset >= 0 ? "+" : ""}${r.speed_offset}`;
+    case "move_fleet": {
+      const parts = [`sent ${log.fleet(r.fleet)} to ${r.to_name}`];
+      if (r.ships) parts.push(`${r.ships} ships, ${r.hops} hop${r.hops === 1 ? "" : "s"}`);
+      if (r.stopped) parts.push(`${r.stopped} stopped there`);
+      return parts.join(", ");
+    }
+    case "stop_fleet": return `stopped ${log.fleet(r.fleet)}${r.planet_name ? ` at ${r.planet_name}` : ""}`;
+    case "build":
+      if (r.type_id && r.cap !== undefined)
+        return `ordered ${r.type} at ${log.planet(r.planet)}: ${r.before} -> ${r.now} of ${r.cap} (${fmtNum(r.metal_each)} metal each)`;
+      return `ordered a ${r.type} command station at ${log.planet(r.planet)} (${fmtNum(r.metal ?? 0)} metal)`;
+    case "hack": {
+      const cost = r.hacking_cost !== undefined ? `${r.hacking_cost} hacking points` : `${r.hacking_per_s} hacking/s`;
+      return `started hack "${r.hack}" at ${log.planet(r.planet)}${r.target_id !== undefined ? ` on #${r.target_id}` : ""} (${cost}, ${r.duration_s}s)`;
+    }
+    case "unlock_tech": return `unlocked ${r.tech} level ${r.level} (${fmtNum(r.cost)} science, ${fmtNum(r.science_left)} left)`;
+    default: return op;
+  }
+}

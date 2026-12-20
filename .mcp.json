@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "aiwar2": {
+      "command": "node",
+      "args": ["mcp-server/dist/index.js"],
+      "env": { "LLMBRIDGE_PORT": "39871" }
+    }
+  }
+}
