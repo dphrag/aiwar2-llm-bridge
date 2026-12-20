@@ -1,0 +1,134 @@
+# AI War 2 LLM bridge
+
+Lets an LLM (Claude) play AI War 2 through structured data instead of screenshots: an
+in-game mod exposes the game state (and, from Phase 3, orders) over a localhost socket, and
+an MCP server (Phase 4) wraps that as tools.
+
+```
+Claude ──stdio── MCP server (Phase 4) ──TCP 127.0.0.1:39871── LLMBridge mod (in the game)
+                                        one JSON object per line
+```
+
+| Phase | Status |
+|---|---|
+| 2. State export mod | done |
+| 3. Commands (pause, move, build, hack…) | next |
+| 4. MCP server + readable logs | to do |
+
+## Layout
+
+```
+mod/LLMBridge.csproj     builds LLMBridge.dll against the game's own DLLs
+mod/src/                 C# source
+mod/xml/                 mod folder contents (ModDetails.txt, hook/setting XML)
+scripts/deploy.sh        build + install into <game>/XMLMods/LLMBridge
+tools/bridge.py          send one request from the command line
+```
+
+## Setup
+
+**Requirements:** AI War 2 (Steam, base game is enough; tested on 6.017), WSL, and a .NET SDK
+in WSL. The SDK only compiles the mod; the game runs it on its own Mono runtime.
+
+```bash
+# .NET SDK into ~/.dotnet (no sudo)
+curl -sSfL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel LTS --install-dir ~/.dotnet
+
+# build and install the mod
+scripts/deploy.sh             # --dry-run to see what it would copy
+```
+
+`deploy.sh` writes only to `<game>/XMLMods/LLMBridge/` and backs up a previous install to
+`.deploy-backups/` (last 5). Set `AIW2_ROOT` if the game isn't in the default Steam folder.
+Copying works while the game is running, but the game only picks up a new DLL when you restart it.
+
+**Enable the mod:** in the game, open the mod list, turn on **LLM Bridge**, and let it restart.
+Then start or load a game. Check that it's running:
+
+```bash
+tools/bridge.py status
+cat "/mnt/c/Program Files (x86)/Steam/steamapps/common/AI War 2/PlayerData/LLMBridge/bridge.log"
+```
+
+**Settings** (Settings → Game → LLM Bridge, applied within ~2 s, no restart):
+
+| Setting | Default | |
+|---|---|---|
+| Enable LLM Bridge | on | opens/closes the socket |
+| LLM Bridge Port | 39871 | localhost only |
+| Snapshot Interval (s) | 10 | writes `PlayerData/LLMBridge/state.json`; 0 = off |
+
+## Protocol
+
+Newline-delimited JSON over `127.0.0.1:39871`. Every request gets one reply line with the same
+`id`. Up to 4 connections; many requests can be sent on one connection.
+
+```jsonc
+→ {"id": 1, "op": "get_planet", "planet": "Bal"}
+← {"id": 1, "ok": true, "op": "get_planet", "result": {...}, "game_second": 412, "ms": 0.3}
+← {"id": 2, "ok": false, "op": "get_planet", "error": {"code": "unknown_planet", "message": "no planet named 'Ball'"}}
+```
+
+| op | args | returns |
+|---|---|---|
+| `ping` | | `{pong, version}` |
+| `status` | | in game?, paused, game second, snapshot file. Works from the main menu. |
+| `get_state` | | the compact overview (below) |
+| `get_planet` | `planet`: index or name | visible units grouped by faction, type and mark, plus hacking/science left |
+| `get_fleet` | `fleet`: id or name | the fleet's lines: type, mark, count, cap |
+| `snapshot_now` | | writes `state.json` now |
+
+Error codes: `bad_json`, `bad_request`, `unknown_op`, `missing_argument`, `bad_argument`,
+`not_in_game`, `unknown_planet`, `unknown_fleet`, `too_many_clients`, `line_too_long`,
+`internal_error`.
+
+### `get_state`
+
+About 8 KB (~2.5k tokens) for an 80-planet galaxy early on; under 1 ms on the game's main thread.
+
+- `time`: `game_second`, `paused`, `speed_offset` (0 = default speed)
+- `me`: your faction index and name
+- `resources`: metal (stored, storage, income/spend per second), energy (net, produced, used), science, hacking
+- `aip`: current, total, floor, reduction
+- `threat`: the top bar's Threat counter
+- `waves`: incoming AI waves you've been warned about: target planet, launch countdown, strength
+- `factions`: index, name, type, stance towards you (`me`, `friendly`, `neutral`, `hostile`)
+- `fleets`: your fleets: id, name, kind, planet, destination, flagship id, strength
+- `planets`: one entry per planet: `i`, `name`, `links`, `intel`. For explored planets also `owner`
+  (faction index), `mark` (AI planets), `seen_s_ago` (when the data is old), `mine` / `allied` /
+  `enemy` strengths, `capture_aip`.
+
+Strengths are divided by 1000, like the game displays them.
+
+### Fog of war
+
+Only what the player could see in the game's UI:
+- Every planet's name, position and links are on the galaxy map. Owner, mark and strength
+  appear once a planet is explored (`intel` other than `unexplored`).
+- Explored-but-not-watched planets show the last data seen, marked `stale` / `seen_s_ago`.
+- Units are listed only if the game says the player can see them. Hostile cloaked ships
+  appear only as a `cloaked` count and strength, like the planet sidebar shows them.
+- Waves appear only once the game is warning you about them.
+- Capturable units (owned by Natural Objects) carry `claimable`: metal still needed, AIP cost,
+  and a wait time if there is one. The game claims them automatically once you have ships
+  there and no enemies.
+
+## Troubleshooting
+
+- **`could not listen ... Only one usage of each socket address` in bridge.log while nothing
+  else uses the port:** with WSL's mirrored networking, Windows reserves WSL's Linux port range
+  (`cat /proc/sys/net/ipv4/ip_local_port_range`, often 44620–48715). Use a port outside it and
+  below 49152.
+- **Nothing in bridge.log:** the mod isn't loaded. Check it's enabled in the mod list. The
+  game's log `PlayerData/ArcenDebugLog.txt` lists enabled mods (`Mods: LLMBridge`).
+- **Single player only:** in multiplayer every request returns `not_in_game`.
+
+## How it works
+
+- The mod registers several code hooks plus a world-info class. The first one that runs on
+  Unity's main thread creates a GameObject (in practice `LoadExternalData` at startup).
+  Its `Update()` runs every frame, paused or not, and is the only code that reads the game.
+- The socket threads never touch game state: they queue request lines and send replies.
+- Reads copy the game's own UI logic (planet tooltip, ships sidebar, resource bar, wave
+  warnings), so the numbers match what the game shows.
+- Nothing is written into save files.

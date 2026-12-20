@@ -367,6 +367,8 @@ namespace LLMBridge
         {
             public int Count; public double Strength; public int Crippled;
             public readonly SCG.List<int> Ids = new SCG.List<int>();
+            public GameEntity_Squad First;
+            public long ClaimMetal; public bool Claimable;
         }
 
         private sealed class FactionGroups
@@ -426,6 +428,13 @@ namespace LLMBridge
                 g.Count += count; g.Strength += strength;
                 if ( s.GetIsCrippled() ) g.Crippled += count;
                 g.Ids.Add( s.PrimaryKeyID );
+                if ( g.First == null ) g.First = s;
+                // capturable: owned by Natural Objects with a metal cost to claim (as the unit tooltip shows)
+                if ( f.Type == FactionType.NaturalObject && s.DataForMark.MetalCostToClaim > 0 )
+                {
+                    long rem = Num( s.GetMetalToClaimRemaining() );
+                    if ( rem > 0 ) { g.Claimable = true; g.ClaimMetal += rem; }
+                }
             }
 
             w.Key( "factions" ).BeginArray();
@@ -457,9 +466,20 @@ namespace LLMBridge
                     if ( !t.IsMobile ) w.Prop( "structure", true );
                     // ids where a command could want them: my flagships and command stations,
                     // and small groups of structures (command stations, warp gates, capturables, guard posts)
+                    if ( g.Claimable )
+                    {
+                        w.Key( "claimable" ).BeginObject()
+                            .Prop( "metal", g.ClaimMetal )
+                            .Prop( "aip", Num( t.AIPToClaim ) );
+                        PlanetFaction myPF = p.GetPlanetFactionForFaction( me );
+                        int wait = myPF == null ? 0 : g.First.GetRemainingSecondsBeforeCanClaim( myPF );
+                        if ( wait > 0 ) w.Prop( "wait_s", wait );
+                        if ( t.EnergyUsage > 0 ) w.Prop( "energy", t.EnergyUsage );
+                        w.EndObject();
+                    }
                     bool wantIds = isMine
                         ? ( t.IsFleetLeader || t.IsCommandStation )
-                        : ( !t.IsMobile && g.Ids.Count <= 3 );
+                        : ( g.Claimable || ( ( !t.IsMobile || t.IsFleetLeader ) && g.Ids.Count <= 5 ) );
                     if ( wantIds )
                     {
                         w.Key( "ids" ).BeginArray();
@@ -494,7 +514,8 @@ namespace LLMBridge
                     .Prop( "type", Clean( t.DisplayName ) )
                     .Prop( "type_id", t.InternalName );
                 if ( mem.ForMark != null ) w.Prop( "mark", (int)mem.ForMark.MarkLevel.Ordinal );
-                w.Prop( "n", present ).Prop( "cap", mem.EffectiveSquadCap );
+                w.Prop( "n", present );
+                if ( mem.EffectiveSquadCap >= 0 ) w.Prop( "cap", mem.EffectiveSquadCap );
                 if ( t.IsFleetLeader ) w.Prop( "flagship", true );
                 if ( !t.IsMobile ) w.Prop( "structure", true );
                 w.EndObject();

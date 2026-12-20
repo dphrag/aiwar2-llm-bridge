@@ -27,18 +27,73 @@ namespace LLMBridge
         private float nextSnapshot;
         private volatile bool snapshotWriteInFlight;
 
-        public static void EnsureCreated()
+        private static readonly SCG.HashSet<string> offThreadSources = new SCG.HashSet<string>();
+
+        /// <summary>
+        /// Called from every hook we get (see BridgeInit.cs). Unity only allows creating objects
+        /// on its main thread, and the hooks don't say which thread they run on, so this just
+        /// tries: off the main thread Unity throws and we wait for the next hook.
+        /// </summary>
+        public static void EnsureCreated( string source )
         {
             if ( Instance != null ) return;
-            var go = new GameObject( "LLMBridge" );
-            DontDestroyOnLoad( go );
-            Instance = go.AddComponent<BridgeBehaviour>();
-            Log( "created (v" + ModVersion + ")" );
+            lock ( offThreadSources )
+            {
+                if ( Instance != null ) return;
+                GameObject go = null;
+                try
+                {
+                    go = new GameObject( "LLMBridge" );
+                    DontDestroyOnLoad( go );
+                    Instance = go.AddComponent<BridgeBehaviour>();
+                    Log( "created from " + source + " (v" + ModVersion + ")" );
+                }
+                catch ( Exception e )
+                {
+                    Instance = null;
+                    if ( go != null ) { try { Destroy( go ); } catch { } }
+                    if ( offThreadSources.Add( source ) )
+                        Log( "could not create from " + source + " (" + e.GetType().Name + ": " + e.Message + "), will retry from another hook" );
+                }
+            }
         }
 
+        private static readonly object logLock = new object();
+
+        /// <summary>To the game's ArcenDebugLog.txt and to PlayerData/LLMBridge/bridge.log.</summary>
         public static void Log( string msg )
         {
             try { ArcenDebugging.ArcenDebugLogSingleLine( "LLMBridge: " + msg, Verbosity.DoNotShow ); } catch { }
+            try
+            {
+                lock ( logLock )
+                {
+                    Directory.CreateDirectory( LogDir );
+                    File.AppendAllText( Path.Combine( LogDir, "bridge.log" ),
+                        DateTime.Now.ToString( "yyyy-MM-dd HH:mm:ss" ) + " [T" + Thread.CurrentThread.ManagedThreadId + "] " + msg + Environment.NewLine );
+                }
+            }
+            catch { }
+        }
+
+        // Application.dataPath is main-thread only, so the log path comes from the DLL's location:
+        // <game>/XMLMods/LLMBridge/ModdableLogicDLLs/LLMBridge.dll -> <game>/PlayerData/LLMBridge
+        private static string logDir;
+        private static string LogDir
+        {
+            get
+            {
+                if ( logDir != null ) return logDir;
+                string dll = typeof( BridgeBehaviour ).Assembly.Location;
+                string game = string.IsNullOrEmpty( dll ) ? null
+                    : Directory.GetParent( dll )?.Parent?.Parent?.Parent?.FullName;
+                if ( game == null || !Directory.Exists( Path.Combine( game, "PlayerData" ) ) )
+                    game = Environment.CurrentDirectory; // mods may be loaded from bytes (no Location)
+                logDir = Directory.Exists( Path.Combine( game, "PlayerData" ) )
+                    ? Path.Combine( game, "PlayerData", "LLMBridge" )
+                    : Path.Combine( Path.GetTempPath(), "LLMBridge" );
+                return logDir;
+            }
         }
 
         private void Update()
@@ -94,7 +149,8 @@ namespace LLMBridge
             {
                 server = null;
                 nextStartAttempt = Time.unscaledTime + 30f; // e.g. port in use; don't spam
-                Log( "could not listen on 127.0.0.1:" + port + ": " + e.Message );
+                Log( "could not listen on 127.0.0.1:" + port + ": " + e.Message +
+                     " (if nothing else uses the port: WSL mirrored networking reserves its Linux port range on Windows, see `cat /proc/sys/net/ipv4/ip_local_port_range` in WSL; pick a port outside it and below 49152)" );
             }
         }
 
@@ -216,7 +272,7 @@ namespace LLMBridge
 
         // ---------------------------------------------------------------- snapshot file
 
-        public static string SnapshotDir => Path.Combine( Path.GetDirectoryName( Application.dataPath ), "PlayerData", "LLMBridge" );
+        public static string SnapshotDir => LogDir;
         public static string SnapshotPath => Path.Combine( SnapshotDir, "state.json" );
 
         /// <summary>Builds the JSON here (main thread), writes it from a worker thread, atomically.</summary>
@@ -253,7 +309,7 @@ namespace LLMBridge
     /// <summary>Reads the mod's settings (Setting/LLMBridge.xml) with safe fallbacks.</summary>
     public static class BridgeSettings
     {
-        public const int DefaultPort = 47823;
+        public const int DefaultPort = 39871;
         public static bool Enabled = true;
         public static int Port = DefaultPort;
         public static int SnapshotSeconds = 10;
@@ -265,21 +321,11 @@ namespace LLMBridge
                 var s = GameSettings.Current;
                 if ( s == null ) return;
                 Enabled = s.GetBoolBySetting( "LLMBridge_Enabled" );
-                int port = s.GetIntBySetting( "LLMBridge_Port" );
+                int port = s.GetIntBySetting( "LLMBridge_TcpPort" );
                 Port = port >= 1024 && port <= 65535 ? port : DefaultPort;
                 SnapshotSeconds = Math.Max( 0, s.GetIntBySetting( "LLMBridge_SnapshotSeconds" ) );
             }
             catch { /* settings table not ready yet: keep defaults */ }
-        }
-    }
-
-    /// <summary>ExternalCodeHookHandler for MainGameVisualsInitialized (see ExternalCodeHookHandler/LLMBridge.xml).</summary>
-    public sealed class BridgeHook_Init : IArcenExternalCodeHookHandler
-    {
-        public void HandleExternalHook( object MainObject, object SecondaryObject, object[] AdditionalObjects, ArcenExternalCodeHook Hook, ArcenSimContextBase Context )
-        {
-            try { BridgeBehaviour.EnsureCreated(); }
-            catch ( Exception e ) { BridgeBehaviour.Log( "init failed: " + e ); }
         }
     }
 }

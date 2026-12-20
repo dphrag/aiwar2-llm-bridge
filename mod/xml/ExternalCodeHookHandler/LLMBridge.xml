@@ -1,6 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <root>
-  <!-- Creates the bridge's GameObject once the main game visuals exist (main thread). -->
-  <handler name="LLMBridge_Init" hook="MainGameVisualsInitialized"
+  <!-- The bridge needs one main-thread call to create its GameObject. Several hooks are
+       registered; the first that runs on the main thread wins, the rest do nothing. -->
+  <handler name="LLMBridge_Init_Visuals" hook="MainGameVisualsInitialized"
+           dll_name="LLMBridge" type_name="LLMBridge.BridgeHook_Init" />
+  <handler name="LLMBridge_Init_LoadExternalData" hook="LoadExternalData"
+           dll_name="LLMBridge" type_name="LLMBridge.BridgeHook_Init" />
+  <handler name="LLMBridge_Init_PostAllTableInitialize" hook="PostAllTableInitialize"
+           dll_name="LLMBridge" type_name="LLMBridge.BridgeHook_Init" />
+  <handler name="LLMBridge_Init_ReloadSelectData" hook="ReloadSelectData"
+           dll_name="LLMBridge" type_name="LLMBridge.BridgeHook_Init" />
+  <handler name="LLMBridge_Init_OnWorldClear" hook="OnWorldClear"
            dll_name="LLMBridge" type_name="LLMBridge.BridgeHook_Init" />
 </root>

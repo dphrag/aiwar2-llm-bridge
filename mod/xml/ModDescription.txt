@@ -1,6 +1,6 @@
 LLM Bridge: lets an AI assistant (e.g. Claude, through an MCP server) play AI War 2 through structured data.
 
-Opens a localhost-only socket (127.0.0.1, default port 47823) that answers JSON requests about the game, and periodically writes the current state to PlayerData/LLMBridge/state.json.
+Opens a localhost-only socket (127.0.0.1, default port 39871) that answers JSON requests about the game, and periodically writes the current state to PlayerData/LLMBridge/state.json.
 
 Fog of war is respected: it only reports what the player could see in the game's own UI.
 

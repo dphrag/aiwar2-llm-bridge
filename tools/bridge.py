@@ -20,7 +20,7 @@ def main():
         k, _, v = kv.partition("=")
         try: req[k] = json.loads(v)
         except ValueError: req[k] = v
-    port = int(os.environ.get("LLMBRIDGE_PORT", "47823"))
+    port = int(os.environ.get("LLMBRIDGE_PORT", "39871"))
     with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
         s.sendall((json.dumps(req) + "\n").encode())
         buf = b""

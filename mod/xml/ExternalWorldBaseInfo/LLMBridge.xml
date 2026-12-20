@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <!-- Main-thread world hooks, used as a fallback to create the bridge (stores nothing in saves). -->
+  <item name="LLMBridgeWorldInfo" dll_name="LLMBridge" type_name="LLMBridge.BridgeWorldInfo" />
+</root>
