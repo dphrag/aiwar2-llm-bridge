@@ -9,4 +9,7 @@
   <setting name="LLMBridge_SnapshotSeconds" category="Game" subcategory="LLMBridge" display_name="LLM Bridge Snapshot Interval (s)"
       description="Write the game state to PlayerData/LLMBridge/state.json every this many real seconds. 0 = off."
       type="IntTextbox" default="10" />
+  <setting name="LLMBridge_HideFocusNotice" category="Game" subcategory="LLMBridge" display_name="Hide 'Game Not In Focus' Notice"
+      description="Don't show the red 'Game Not In Focus' notice at the top right when the game window isn't focused (the game still ignores keyboard and mouse then)."
+      type="BoolToggle" default="true" />
 </root>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <!-- Same window, our subclass: hides the "Game Not In Focus" notice (see mod/src/FocusNotice.cs). -->
+  <window name="Window_OngoingMessageDisplay" is_partial_record="true"
+          dll_name="LLMBridge" type_name="LLMBridge.OngoingMessageDisplayWithoutFocusNotice" />
+</root>

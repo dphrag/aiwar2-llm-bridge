@@ -16,7 +16,7 @@ namespace LLMBridge
     /// </summary>
     public sealed class BridgeBehaviour : MonoBehaviour
     {
-        public const string ModVersion = "0.3.1";
+        public const string ModVersion = "0.3.3";
         private const int MaxRequestsPerFrame = 8;
 
         public static BridgeBehaviour Instance;
@@ -26,6 +26,7 @@ namespace LLMBridge
         private float nextSettingsCheck;
         private float nextSnapshot;
         private volatile bool snapshotWriteInFlight;
+        private bool focusFilterFailed;
 
         private static readonly SCG.HashSet<string> offThreadSources = new SCG.HashSet<string>();
 
@@ -103,6 +104,8 @@ namespace LLMBridge
             {
                 nextSettingsCheck = now + 2f;
                 ApplySettings();
+                try { OngoingMessageDisplayWithoutFocusNotice.RetireOriginalElement(); }
+                catch ( Exception e ) { if ( !focusFilterFailed ) { focusFilterFailed = true; Log( "focus notice filter failed: " + e ); } }
             }
 
             if ( server != null )
@@ -338,6 +341,25 @@ namespace LLMBridge
                     w.BeginObject().Prop( "file", SnapshotPath ).EndObject();
                     return null;
 
+                case "debug_ui":
+                {
+                    w.BeginObject();
+                    w.Prop( "instance_type", Arcen.AIW2.External.Window_OngoingMessageDisplay.Instance?.GetType().FullName );
+                    w.Key( "rows" ).BeginArray();
+                    foreach ( ArcenUI_Window win in ArcenUIWindowTable.Instance.Rows )
+                    {
+                        if ( win.InternalName != args.Str( "name", "Window_OngoingMessageDisplay" ) ) continue;
+                        w.BeginObject().Prop( "dll", win.DllName ).Prop( "type", win.TypeName )
+                         .Prop( "controller", win.Controller?.GetType().FullName );
+                        w.Key( "elements" ).BeginArray();
+                        foreach ( ArcenUI_Element e in win.Elements )
+                            w.BeginObject().Prop( "name", e.ControllerTypeName ).Prop( "controller", e.Controller?.GetType().FullName ).EndObject();
+                        w.EndArray().EndObject();
+                    }
+                    w.EndArray().EndObject();
+                    return null;
+                }
+
                 case "get_buildables": RequireGame(); Commands.WriteBuildables( w, args ); return null;
                 case "get_hacks":      RequireGame(); Commands.WriteHacks( w, args ); return null;
                 case "get_techs":      RequireGame(); Commands.WriteTechs( w, args ); return null;
@@ -409,6 +431,7 @@ namespace LLMBridge
         public static bool Enabled = true;
         public static int Port = DefaultPort;
         public static int SnapshotSeconds = 10;
+        public static bool HideFocusNotice = true;
 
         public static void Reload()
         {
@@ -420,6 +443,7 @@ namespace LLMBridge
                 int port = s.GetIntBySetting( "LLMBridge_TcpPort" );
                 Port = port >= 1024 && port <= 65535 ? port : DefaultPort;
                 SnapshotSeconds = Math.Max( 0, s.GetIntBySetting( "LLMBridge_SnapshotSeconds" ) );
+                HideFocusNotice = s.GetBoolBySetting( "LLMBridge_HideFocusNotice" );
             }
             catch { /* settings table not ready yet: keep defaults */ }
         }
