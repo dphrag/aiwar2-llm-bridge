@@ -421,6 +421,81 @@ namespace LLMBridge
             };
         }
 
+        // ================================================================ scrap
+
+        /// <summary>Why the game would refuse to scrap this (GameCommand_ScrapUnits), or null.</summary>
+        private static string ScrapRefusal( GameEntity_Squad s )
+        {
+            switch ( s.TypeData.SpecialType )
+            {
+                case SpecialEntityType.HumanHomeCommand: return "your home command station can't be scrapped";
+                case SpecialEntityType.BattlestationBasic:
+                case SpecialEntityType.BattlestationCitadel: return "battlestations can't be scrapped";
+                case SpecialEntityType.CityCenter: return "city centers can't be scrapped";
+                case SpecialEntityType.MobileOfficerCombatFleetFlagship:
+                case SpecialEntityType.MobileStrikeCombatFleetFlagship:
+                case SpecialEntityType.MobileCustomUnattachedFleetFlagship:
+                case SpecialEntityType.MobileSupportFleetFlagship:
+                case SpecialEntityType.MobileCustomCityFedFleetFlagship: return "flagships can't be scrapped";
+                case SpecialEntityType.LoneGolem: return "golems can't be scrapped";
+            }
+            if ( s.TypeData.IsScrappingByPlayerDisallowed && !s.TypeData.IsScrappingByPlayerToTurnUnclaimed ) return "the game doesn't allow scrapping it";
+            return null;
+        }
+
+        /// <summary>Scraps your units of one type at a planet (all, or n of them), like the game's scrap key.</summary>
+        public static Deferred Scrap( JsonArgs a )
+        {
+            RequireLive();
+            Faction me = Me;
+            Planet planet = StateExporter.FindPlanet( a );
+            string want = a.Str( "type" );
+            if ( string.IsNullOrEmpty( want ) ) throw new BridgeError( "missing_argument", "'type' is required (a unit type of yours at the planet)" );
+            int n = a.Int( "n", int.MaxValue );
+            if ( n < 1 ) throw new BridgeError( "bad_argument", "'n' must be at least 1" );
+
+            var ids = new SCG.List<int>();
+            int units = 0;
+            string refused = null; GameEntityTypeData type = null;
+            foreach ( GameEntity_Squad s in planet.Squads() )
+            {
+                if ( s == null || s.PlanetFaction?.Faction != me || s.HasBeenRemovedFromSim || s.ToBeRemovedAtEndOfThisFrame ) continue;
+                if ( !Matches( want, s.TypeData.InternalName, s.TypeData.DisplayName ) ) continue;
+                type = s.TypeData;
+                string why = ScrapRefusal( s );
+                if ( why != null ) { refused = why; continue; }
+                if ( units >= n ) break;
+                ids.Add( s.PrimaryKeyID );
+                units += 1 + s.ExtraStackedSquadsInThis; // stacks go whole
+            }
+            if ( ids.Count == 0 )
+                throw new BridgeError( refused != null ? "cannot_scrap" : "not_found",
+                    refused ?? "you have no '" + want + "' at " + planet.Name );
+            if ( type.IsCommandStation && !a.Bool( "confirm", false ) )
+                throw new BridgeError( "confirm_needed", "scrapping a command station gives up control of " + planet.Name + "; pass confirm: true if you mean it" );
+
+            GameCommand cmd = Create( BaseGameCommand.Code.ScrapUnits );
+            foreach ( int id in ids ) cmd.RelatedEntityIDs.Add( id );
+            Queue( cmd );
+
+            string tname = Name( type );
+            int refund = AIWar2GalaxySettingTable.GetIsIntValueFromSettingByName_DuringGame( "ScrapRefundsOnFriendlyPlanets" );
+            CameraDirector.Request( planet, ShotKind.Order, "scrapping " + tname + " at " + planet.Name );
+            BridgeBehaviour.Log( "cmd scrap " + type.InternalName + " at " + planet.Name + " [" + planet.Index + "], " + units + " units in " + ids.Count + " squads" );
+            GameChat.Say( "scrapping " + GameChat.Plural( units, tname ) + " at " + planet.Name, planet );
+            return new Deferred
+            {
+                Done = () => ids.TrueForAll( id => { var s = World_AIW2.Instance.GetEntityByID_Squad( id ); return s == null || s.HasBeenRemovedFromSim || s.ToBeRemovedAtEndOfThisFrame; } ),
+                Write = ( w, timedOut ) =>
+                {
+                    w.BeginObject().Prop( "type", tname ).Prop( "planet", planet.Index ).Prop( "planet_name", planet.Name )
+                        .Prop( "units", units ).Prop( "refund_pct_on_friendly_planets", refund ).Prop( "verified", !timedOut );
+                    if ( timedOut ) w.Prop( "note", "queued, but the units were still there after 3 s" );
+                    w.EndObject();
+                },
+            };
+        }
+
         // ================================================================ planet flags
 
         private static PlanetFactionBooleanFlag ParseFlag( string name )
@@ -667,6 +742,39 @@ namespace LLMBridge
             return b.Reason.ToString();
         }
 
+        private static readonly ResourceType[] Resources = { ResourceType.Metal, ResourceType.Energy, ResourceType.Science, ResourceType.Hacking };
+
+        /// <summary>
+        /// Per unit: resources it produces (negative = consumes) per second, energy it uses, and the first
+        /// sentence of the game's description, so a build isn't a guess (e.g. a Matter Converter eats metal).
+        /// </summary>
+        private static void WriteUnitEconomy( JsonWriter w, GameEntityTypeData t, byte mark )
+        {
+            GameEntityTypeData.MarkLevelStats stats = t.MarkStatsFor( mark );
+            bool open = false;
+            if ( stats != null )
+                foreach ( ResourceType r in Resources )
+                {
+                    int v = stats.GetResourceProductionBeforeAnyBonuses( r ).IntValue;
+                    if ( v == 0 ) continue;
+                    if ( !open ) { w.Key( "per_s" ).BeginObject(); open = true; }
+                    w.Prop( r.ToString().ToLowerInvariant(), v );
+                }
+            if ( open ) w.EndObject();
+            if ( t.EnergyUsage > 0 ) w.Prop( "energy_use", t.EnergyUsage );
+            string d = FirstSentence( StateExporter.Clean( t.Description ) );
+            if ( !string.IsNullOrEmpty( d ) ) w.Prop( "desc", d );
+        }
+
+        private static string FirstSentence( string s )
+        {
+            if ( string.IsNullOrEmpty( s ) ) return null;
+            s = s.Replace( '\n', ' ' ).Trim();
+            int end = s.IndexOf( ". " );
+            if ( end > 0 ) s = s.Substring( 0, end + 1 );
+            return s.Length > 160 ? s.Substring( 0, 157 ) + "..." : s;
+        }
+
         /// <summary>No planet given: only what can still be built, on every planet with a builder of yours.</summary>
         private static void WriteBuildablesEverywhere( JsonWriter w, Faction me )
         {
@@ -722,6 +830,7 @@ namespace LLMBridge
                 StateExporter.TypeProps( w, b.Type );
                 w.Prop( "mark", (int)b.Mark )
                     .Prop( "metal_each", b.Metal );
+                WriteUnitEconomy( w, b.Type, b.Mark );
                 if ( b.IsCommandStation ) w.Prop( "kind", "command_station" );
                 else
                 {

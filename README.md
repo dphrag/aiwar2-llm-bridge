@@ -115,7 +115,7 @@ Environment: `LLMBRIDGE_PORT` (default 39871), `LLMBRIDGE_LOG_DIR` (default `log
 
 **Tools:** `get_status`, `get_map`, `get_game_state`, `get_planet_detail`, `get_fleet`, `get_buildables`,
 `get_hacks`, `get_techs` (reads); `pause`, `unpause`, `advance`, `set_speed`, `move_fleet`,
-`stop_fleet`, `attack`, `set_planet_flag`, `build`, `hack`, `unlock_tech` (orders); `view` (camera); `batch` (up to 20 of the others in one call, each result or error listed; not `advance`). They map one-to-one onto the protocol
+`stop_fleet`, `attack`, `set_planet_flag`, `build`, `scrap`, `hack`, `unlock_tech` (orders); `view` (camera); `batch` (up to 20 of the others in one call, each result or error listed; not `advance`). They map one-to-one onto the protocol
 ops below. The server also sends Claude a short briefing (fog of war, strength units, AIP, the
 pause / order / advance rhythm, and that taking an AI planet needs `try_to_capture` or an attack order).
 
@@ -158,7 +158,7 @@ Newline-delimited JSON over `127.0.0.1:39871`. Every request gets one reply line
 | `get_planet` | `planet`: index or name | visible units grouped by faction, type and mark, plus hacking/science left. Your flags show as `try_to_capture` / `avoid` when on. With claimable units, `claiming` says whether the game is claiming them (`automatic`) or what blocks it (`planet_not_yours`, `ai_units_block_claiming`), and each has its `wait_s`; hostile units your ships won't shoot unprompted have `target`: `needs_try_to_capture`, `attack_order_only` or `never` |
 | `get_fleet` | `fleet`: id or name | the fleet's lines: type, mark, count, cap |
 | `snapshot_now` | | writes `state.json` now |
-| `get_buildables` | optional `planet` | without a planet: only lines that can still be built, on every planet where you have builders. With one: what the planet's build menu offers you: `fleets` (id → name) once, then items: type, mark, metal each, fleet id, built/cap, `can_build` + `reason` |
+| `get_buildables` | optional `planet` | without a planet: only lines that can still be built, on every planet where you have builders. With one: what the planet's build menu offers you: `fleets` (id → name) once, then items: type, mark, metal each, fleet id, built/cap, `can_build` + `reason`, and per unit `per_s` (resources made per second, negative = consumed), `energy_use`, `desc` (first sentence of the game's description) |
 | `get_hacks` | `planet` | hacks the sidebar offers there: `hack_id`, target id, hacking cost (or per second), duration, AIP on completion, `can_hack` + `reason`; plus your hacks running against that planet (from any hacker) with progress. Target-menu hacks (Sabotage) are listed once per target; ship-line grant hacks have `needs_choice` and `choices` (ship line, ships, strength, `can`) for `default_hacker` |
 | `get_techs` | `all`: include techs that help none of your fleets | `tech_id`, name, level, science cost, `can_unlock` + `reason` |
 
@@ -174,6 +174,7 @@ Commands (all go through the game's own command queue, the same payloads its UI 
 | `attack` | `fleet`, `target` (unit id) | every movable ship attacks that unit; ships elsewhere get a path there with the attack queued after it (the game's own planet-order redirect). A direct order also works on units that need `try_to_capture` or are manual-target only |
 | `set_planet_flag` | `planet`, `flag` (`try_to_capture` / `do_not_path_through`), `on` | the planet menu's per-planet toggles; read back to verify. Ships only shoot an AI command station or warp gate (and so capture the planet) with `try_to_capture` on, or when ordered to with `attack` |
 | `build` | `planet`, `type` (`type_id` or name), optional `fleet` | fills that fleet line up to its cap at the planet (the game picks positions, like double-clicking the build button), or places a command station |
+| `scrap` | `planet`, `type`, optional `n`, `confirm` | scraps your units of that type there (all or n; stacks go whole), like the game's scrap key. Refuses what the game refuses (flagships, battlestations, home command station); another command station needs `confirm: true` |
 | `hack` | `planet`, `hack`, optional `target` (entity id), `choice` (ship line for grant hacks), `hacker` (fleet id or name) | starts the hack; by default with the hacker the game would pick |
 | `unlock_tech` | `tech` | one level of a tech |
 | `view` | `planet`, or `fleet` (follow it), and/or `galaxy_map` (bool), `zoom` (5-3400, this shot only); optional `why`; none = back to the auto-director | points the camera |
@@ -192,7 +193,7 @@ and no AI unit there blocks it. Commands are applied while the game is paused to
 Error codes: `bad_json`, `bad_request`, `unknown_op`, `missing_argument`, `bad_argument`,
 `not_in_game`, `not_now`, `busy`, `unknown_planet`, `unknown_fleet`, `unknown_tech`,
 `already_there`, `cannot_move`, `no_path`, `not_buildable`, `cannot_build`, `not_hackable`,
-`cannot_hack`, `cannot_unlock`, `no_target`, `bad_target`, `ambiguous`, `too_many_clients`, `line_too_long`,
+`cannot_hack`, `cannot_unlock`, `cannot_scrap`, `not_found`, `confirm_needed`, `no_target`, `bad_target`, `ambiguous`, `too_many_clients`, `line_too_long`,
 `internal_error`.
 
 ### `get_state`

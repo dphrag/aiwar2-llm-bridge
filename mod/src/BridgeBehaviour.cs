@@ -16,7 +16,7 @@ namespace LLMBridge
     /// </summary>
     public sealed class BridgeBehaviour : MonoBehaviour
     {
-        public const string ModVersion = "0.7.0";
+        public const string ModVersion = "0.7.1";
         private const int MaxRequestsPerFrame = 8;
 
         public static BridgeBehaviour Instance;
@@ -295,7 +295,7 @@ namespace LLMBridge
             switch ( op )
             {
                 case "pause": case "unpause": case "advance": case "set_speed": case "move_fleet": case "stop_fleet":
-                case "build": case "hack": case "unlock_tech": case "set_planet_flag": case "attack": return true;
+                case "build": case "hack": case "unlock_tech": case "set_planet_flag": case "attack": case "scrap": return true;
                 default: return false;
             }
         }
@@ -385,6 +385,7 @@ namespace LLMBridge
                 case "move_fleet":  RequireGame(); return Commands.MoveFleet( args );
                 case "stop_fleet":  RequireGame(); return Commands.StopFleet( args );
                 case "attack":      RequireGame(); return Commands.Attack( args );
+                case "scrap":       RequireGame(); return Commands.Scrap( args );
                 case "set_planet_flag": RequireGame(); return Commands.SetPlanetFlag( args );
                 case "build":       RequireGame(); return Commands.Build( args );
                 case "hack":        RequireGame(); return Commands.Hack( args );
@@ -396,7 +397,7 @@ namespace LLMBridge
         }
 
         private const string KnownOps = "ping, status, get_state, get_map, get_planet, get_fleet, snapshot_now, get_buildables, get_hacks, get_techs, " +
-                                        "pause, unpause, advance, set_speed, move_fleet, stop_fleet, attack, set_planet_flag, build, hack, unlock_tech, view, camera";
+                                        "pause, unpause, advance, set_speed, move_fleet, stop_fleet, attack, set_planet_flag, build, scrap, hack, unlock_tech, view, camera";
 
         /// <summary>Claude looked closely at a planet: the camera may follow (never fails the request).</summary>
         private static void Look( JsonArgs args )

@@ -91,6 +91,7 @@ function describe(log: ActivityLog, op: string, a: Record<string, any>): string 
     case "move_fleet": return `move ${log.fleet(a.fleet)} to ${log.planet(a.planet)}`;
     case "stop_fleet": return `stop ${log.fleet(a.fleet)}`;
     case "attack": return `attack #${a.target} with ${log.fleet(a.fleet)}`;
+    case "scrap": return `scrap ${a.n ?? "all"} ${a.type} at ${log.planet(a.planet)}`;
     case "set_planet_flag": return `set ${a.flag} ${a.on ? "on" : "off"} at ${log.planet(a.planet)}`;
     case "build": return `build ${a.type} at ${log.planet(a.planet)}${a.fleet !== undefined ? ` (${log.fleet(a.fleet)})` : ""}`;
     case "hack": return `hack ${a.hack} at ${log.planet(a.planet)}${a.target !== undefined ? ` on #${a.target}` : ""}${a.choice ? ` for ${a.choice}` : ""}`;
@@ -149,6 +150,7 @@ function summarize(log: ActivityLog, op: string, a: Record<string, any>, r: any)
       return parts.join(", ");
     }
     case "stop_fleet": return `stopped ${log.fleet(r.fleet)}${r.planet_name ? ` at ${r.planet_name}` : ""}`;
+    case "scrap": return `scrapped ${r.units} ${r.type} at ${r.planet_name}`;
     case "attack": return `${log.fleet(r.fleet)} attacking ${r.target} at ${r.planet_name} (${r.ships} ships, ${r.already_there} already there)`;
     case "set_planet_flag": return `${r.flag} ${r.on ? "on" : "off"} at ${r.planet_name}${r.changed ? "" : " (already)"}`;
     case "build":

@@ -9,7 +9,7 @@ import { z } from "zod";
 import { BridgeClient, HOST } from "./bridge.js";
 import { ActivityLog, type Kind } from "./log.js";
 
-const VERSION = "0.5.0";
+const VERSION = "0.5.1";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.LLMBRIDGE_PORT ?? 39871);
 const logDir = process.env.LLMBRIDGE_LOG_DIR ?? path.resolve(here, "..", "..", "logs");
@@ -38,6 +38,7 @@ Conventions:
 - The game runs in real time. Orders work while paused, so a good rhythm is: pause, look, give orders, then advance(seconds) to let time pass and come back paused.
 - advance stops early when something happens (all of a fleet's ships arrived, a fleet was lost, a hack you started ended, a planet changed hands or was explored, mobile enemies showed up where you have units, a new wave warning) and returns those events plus every get_game_state piece that changed (resources, AIP, waves, fleets, planets). So advance generously and don't re-read get_game_state after it; use get_planet_detail when you need unit-level detail.
 - Use batch to send several orders (or reads) in one call.
+- Before building economy structures, check per_s in get_buildables: some consume resources (a Matter Converter eats 500 metal/s each). scrap undoes a bad build.
 - Orders are checked before they are queued; a refusal says why. A reply with "verified": false means it was queued but the effect wasn't visible yet.
 - The game's camera follows what you do (orders, close looks) so a viewer can watch; use view to point it deliberately.
 - Start with get_map and get_game_state. Use get_planet_detail before attacking or building somewhere, get_buildables / get_hacks / get_techs before spending.`;
@@ -119,7 +120,8 @@ server.registerTool("get_fleet", {
 
 server.registerTool("get_buildables", {
   title: "Build menu at a planet",
-  description: "What you can build at a planet: each line's type, mark, metal each, owning fleet, built/cap, and can_build with a reason. " +
+  description: "What you can build at a planet: each line's type, mark, metal each, owning fleet, built/cap, can_build with a reason, " +
+    "and what one unit does: per_s (resources it makes per second; negative = consumes, e.g. a Matter Converter turns metal into energy), energy_use, desc. " +
     "Command stations appear when you have a mobile fleet flagship at a planet without one. " +
     "Without a planet: only the lines that can still be built, on every planet where you have builders (use it when metal piles up).",
   inputSchema: { planet: planet.optional() },
@@ -196,6 +198,20 @@ server.registerTool("attack", {
   annotations: order,
 }, (a) => call("ORDER", "attack", a));
 
+server.registerTool("scrap", {
+  title: "Scrap units",
+  description: "Scrap your units of one type at a planet (all of them, or n), like the game's scrap key; some metal is refunded on friendly planets. " +
+    "Use it to undo a bad build. The game won't scrap flagships, battlestations or your home command station; " +
+    "scrapping another command station gives up the planet and needs confirm: true.",
+  inputSchema: {
+    planet,
+    type: z.string().describe("Unit type (name or type_id) of yours at that planet"),
+    n: z.number().int().min(1).optional().describe("How many units to scrap (default all of that type there)"),
+    confirm: z.boolean().optional().describe("Required to scrap a command station"),
+  },
+  annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+}, (a) => call("ORDER", "scrap", a));
+
 server.registerTool("set_planet_flag", {
   title: "Set a planet flag",
   description: "Set one of your per-planet flags (the planet menu's toggles). try_to_capture: your ships there shoot the AI command station and warp gate, " +
@@ -270,7 +286,7 @@ const BATCHABLE: Record<string, [Kind, string]> = {
   get_hacks: ["READ", "get_hacks"], get_techs: ["READ", "get_techs"],
   pause: ["ORDER", "pause"], unpause: ["ORDER", "unpause"], set_speed: ["ORDER", "set_speed"],
   move_fleet: ["ORDER", "move_fleet"], stop_fleet: ["ORDER", "stop_fleet"], attack: ["ORDER", "attack"],
-  set_planet_flag: ["ORDER", "set_planet_flag"], build: ["ORDER", "build"], hack: ["ORDER", "hack"],
+  set_planet_flag: ["ORDER", "set_planet_flag"], build: ["ORDER", "build"], scrap: ["ORDER", "scrap"], hack: ["ORDER", "hack"],
   unlock_tech: ["ORDER", "unlock_tech"], view: ["ORDER", "view"],
 };
 
