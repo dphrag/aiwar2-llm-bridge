@@ -45,6 +45,11 @@ fi
 
 echo "== installing to $DEST"
 mkdir -p "$DEST"
+# Files the new build no longer has (e.g. a removed XML override) must go, or the game keeps loading them.
+(cd "$DEST" && find . -type f) | while read -r f; do
+  if [[ ! -e "$STAGE/$f" ]]; then rm -f "$DEST/$f" && echo "   removed stale ${f#./}"; fi
+done
+find "$DEST" -mindepth 1 -type d -empty -delete
 if ! cp -r "$STAGE/." "$DEST/" 2>/dev/null; then
   echo "copy failed: is AI War 2 running with the mod loaded? Close it and retry." >&2
   exit 1

@@ -16,7 +16,7 @@ namespace LLMBridge
     /// </summary>
     public sealed class BridgeBehaviour : MonoBehaviour
     {
-        public const string ModVersion = "0.3.3";
+        public const string ModVersion = "0.3.4";
         private const int MaxRequestsPerFrame = 8;
 
         public static BridgeBehaviour Instance;
@@ -104,7 +104,7 @@ namespace LLMBridge
             {
                 nextSettingsCheck = now + 2f;
                 ApplySettings();
-                try { OngoingMessageDisplayWithoutFocusNotice.RetireOriginalElement(); }
+                try { MessageTextWithoutFocusNotice.Install(); }
                 catch ( Exception e ) { if ( !focusFilterFailed ) { focusFilterFailed = true; Log( "focus notice filter failed: " + e ); } }
             }
 
@@ -344,8 +344,7 @@ namespace LLMBridge
                 case "debug_ui":
                 {
                     w.BeginObject();
-                    w.Prop( "instance_type", Arcen.AIW2.External.Window_OngoingMessageDisplay.Instance?.GetType().FullName );
-                    w.Key( "rows" ).BeginArray();
+                                        w.Key( "rows" ).BeginArray();
                     foreach ( ArcenUI_Window win in ArcenUIWindowTable.Instance.Rows )
                     {
                         if ( win.InternalName != args.Str( "name", "Window_OngoingMessageDisplay" ) ) continue;
