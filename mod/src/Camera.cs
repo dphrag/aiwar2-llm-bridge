@@ -47,6 +47,17 @@ namespace LLMBridge
 
         private static float nextTick, nextAuto;
 
+        // galaxy map shots
+        private const float OverviewHoldSeconds = 10f;
+        private static bool galaxyShot;          // the bridge (or Claude's view op) opened the galaxy map
+        private static bool galaxyFollow;        // the fleet follow is on the galaxy map
+        private static float lastOverviewAt = -999f;
+        private static float followStartedAt;
+        private static GameViewMode expectedMode, lastSeenMode;
+        private static bool modeKnown;
+
+        private static bool InGalaxy => Engine_AIW2.Instance.CurrentGameViewMode == GameViewMode.GalaxyMapView;
+
         private static float Now => Time.unscaledTime;
 
         private static bool InPlayableView =>
@@ -63,7 +74,7 @@ namespace LLMBridge
             lastClaudeShotAt = now;
             if ( kind != ShotKind.Directed && UserHasCamera ) return;
             if ( kind != ShotKind.Directed && followFleetId >= 0 && kind <= ShotKind.Look ) return; // don't break off a fleet follow for a look
-            if ( p == shotPlanet )
+            if ( p == shotPlanet && !InGalaxy )
             {
                 if ( kind >= shotKind ) { shotKind = kind; shotAt = now; shotWhy = why; }
                 return;
@@ -75,7 +86,8 @@ namespace LLMBridge
         }
 
         /// <summary>Follow a fleet as it travels (after a move order, or on request).</summary>
-        public static void Follow( Fleet fleet, ShotKind kind, string why )
+        /// <summary>hops: wormhole jumps to the destination if the caller knows them (-1 = work it out).</summary>
+        public static void Follow( Fleet fleet, ShotKind kind, string why, int hops = -1 )
         {
             if ( fleet == null || !BridgeSettings.CameraFollowClaude ) return;
             GameEntity_Squad flagship = fleet.Centerpiece.GetSquad();
@@ -86,7 +98,26 @@ namespace LLMBridge
             followFleetId = fleet.FleetID;
             followFleetName = StateExporter.Clean( fleet.GetName() );
             followUntil = Now + FollowFleetMaxSeconds;
-            Show( flagship.Planet, kind, why, 0 );
+            followStartedAt = Now;
+            if ( hops < 0 ) hops = Hops( flagship );
+            galaxyFollow = BridgeSettings.CameraGalaxyFollow && hops >= 2;
+            if ( galaxyFollow ) ShowGalaxy( flagship.Planet, kind, why + " (" + hops + " hops)" );
+            else Show( flagship.Planet, kind, why, 0 );
+        }
+
+        /// <summary>Wormhole jumps from the flagship to where it's heading; 0 if it isn't moving.</summary>
+        private static int Hops( GameEntity_Squad flagship )
+        {
+            Planet dest = flagship.GetDestinationPlanet();
+            if ( dest == null || dest == flagship.Planet ) return 0;
+            PerFactionPathCache cache = PerFactionPathCache.GetCacheForTemporaryUse_MustReturnToPoolAfterUseOrLeaksMemory();
+            try
+            {
+                PathBetweenPlanetsForFaction path = PathingHelper.FindPathFreshOrFromCache( StateExporter.Me, "LLMBridgeCamera", flagship.Planet, dest,
+                    PathingHelper.GetPathingModeForLocalPlayer(), Engine_AIW2.Instance.MainThreadContext_ClientOrHost, cache );
+                return path == null ? 0 : path.PathToReadOnly.Count;
+            }
+            finally { cache.ReturnToPool(); }
         }
 
         /// <summary>The "view" op: Claude points the camera. Returns where it went.</summary>
@@ -113,8 +144,10 @@ namespace LLMBridge
             if ( a.Has( "galaxy_map" ) )
             {
                 bool want = a.Bool( "galaxy_map", false );
-                bool on = Engine_AIW2.Instance.CurrentGameViewMode == GameViewMode.GalaxyMapView;
-                if ( want != on ) EndpointFunctions.ToggleGalaxyMap();
+                if ( want && !a.Has( "planet" ) && !a.Has( "fleet" ) )
+                    ShowGalaxy( Engine_AIW2.Instance.NonSim_GetPlanetBeingCurrentlyViewed() ?? OverviewCentre(), ShotKind.Directed, a.Str( "why", "Claude opened the galaxy map" ) );
+                else if ( want ) { SetGalaxy( true ); galaxyShot = true; }
+                else SetGalaxy( false );
                 lastClaudeShotAt = Now;
             }
             if ( a.Has( "fleet" ) )
@@ -145,6 +178,8 @@ namespace LLMBridge
             if ( viewed != null ) w.Prop( "planet", viewed.Index ).Prop( "planet_name", viewed.Name );
             w.Prop( "galaxy_map", Engine_AIW2.Instance.CurrentGameViewMode == GameViewMode.GalaxyMapView );
             w.Prop( "zoom", (int)CurrentZoom ).Prop( "default_zoom", BridgeSettings.CameraZoom );
+            CameraLogicWrapper gcam = ArcenVisualOrganizer.Instance?.GalaxyMapCameraWrapper;
+            if ( gcam != null ) w.Prop( "galaxy_zoom", gcam.GetCameraZoom(), 2 );
             w.Prop( "shot", shotKind.ToString().ToLowerInvariant() ).Prop( "why", shotWhy );
             if ( followFleetId >= 0 ) w.Prop( "following_fleet", followFleetId );
             if ( UserHasCamera ) w.Prop( "player_has_camera", true );
@@ -159,15 +194,53 @@ namespace LLMBridge
         private static void Show( Planet p, ShotKind kind, string why, double score )
         {
             if ( !InPlayableView ) return;
-            if ( Engine_AIW2.Instance.CurrentGameViewMode == GameViewMode.GalaxyMapView )
-                Engine_AIW2.Instance.PresentationLayer.CenterGalaxyViewOnPlanet( p, false );
-            else if ( Engine_AIW2.Instance.NonSim_GetPlanetBeingCurrentlyViewed() != p )
+            if ( InGalaxy ) SetGalaxy( false ); // a planet shot closes the map, ours or Claude's
+            galaxyShot = false;
+            if ( Engine_AIW2.Instance.NonSim_GetPlanetBeingCurrentlyViewed() != p )
                 World_AIW2.Instance.SwitchViewToPlanet( p );
             expectedView = p;
             bool moved = shotPlanet != p;
             if ( moved || zoomOverride > 0 ) { frameOnArrival = p; frameUntil = Now + 3f; }
             shotPlanet = p; shotKind = kind; shotAt = Now; shotWhy = why; shotScore = score;
             if ( moved ) BridgeBehaviour.Log( "camera: " + p.Name + " (" + kind.ToString().ToLowerInvariant() + ": " + why + ")" );
+        }
+
+        /// <summary>Opens the galaxy map centred on a planet.</summary>
+        private static void ShowGalaxy( Planet centre, ShotKind kind, string why )
+        {
+            if ( !InPlayableView || centre == null ) return;
+            SetGalaxy( true );
+            Engine_AIW2.Instance.PresentationLayer.CenterGalaxyViewOnPlanet( centre, false );
+            galaxyShot = true;
+            shotPlanet = centre; shotKind = kind; shotAt = Now; shotWhy = why; shotScore = 0;
+            BridgeBehaviour.Log( "camera: galaxy map at " + centre.Name + " (" + kind.ToString().ToLowerInvariant() + ": " + why + ")" );
+        }
+
+        private static void SetGalaxy( bool on )
+        {
+            expectedMode = on ? GameViewMode.GalaxyMapView : GameViewMode.MainGameView;
+            if ( InGalaxy != on ) EndpointFunctions.ToggleGalaxyMap();
+        }
+
+        /// <summary>The planet of yours nearest the middle of your territory (falls back to the viewed planet).</summary>
+        private static Planet OverviewCentre()
+        {
+            long sx = 0, sy = 0; int n = 0;
+            var mine = new System.Collections.Generic.List<Planet>();
+            foreach ( Planet p in World_AIW2.Instance.Planets( false ) )
+            {
+                if ( p.GetControllingFactionType() != FactionType.Player ) continue;
+                mine.Add( p ); sx += p.GalaxyLocation.X; sy += p.GalaxyLocation.Y; n++;
+            }
+            if ( n == 0 ) return Engine_AIW2.Instance.NonSim_GetPlanetBeingCurrentlyViewed();
+            double cx = (double)sx / n, cy = (double)sy / n;
+            Planet best = null; double bestD = double.MaxValue;
+            foreach ( Planet p in mine )
+            {
+                double dx = p.GalaxyLocation.X - cx, dy = p.GalaxyLocation.Y - cy, d = dx * dx + dy * dy;
+                if ( d < bestD ) { bestD = d; best = p; }
+            }
+            return best;
         }
 
         // ------------------------------------------------------------ per frame
@@ -192,7 +265,19 @@ namespace LLMBridge
                 }
                 lastSeenView = viewed;
             }
-            if ( UserHasCamera ) return;
+            GameViewMode mode = Engine_AIW2.Instance.CurrentGameViewMode;
+            if ( !modeKnown ) { modeKnown = true; lastSeenMode = expectedMode = mode; }
+            if ( mode != lastSeenMode )
+            {
+                if ( mode != expectedMode )
+                {
+                    userTookOverAt = now;
+                    followFleetId = -1; galaxyShot = false; galaxyFollow = false;
+                    BridgeBehaviour.Log( "camera: player " + ( mode == GameViewMode.GalaxyMapView ? "opened" : "closed" ) + " the galaxy map; leaving it alone for " + BridgeSettings.CameraManualPauseSeconds + " s" );
+                }
+                lastSeenMode = mode;
+            }
+            if ( UserHasCamera ) { expectedMode = mode; return; }
 
             if ( followFleetId >= 0 && BridgeSettings.CameraFollowClaude ) FollowTick( now );
 
@@ -235,11 +320,19 @@ namespace LLMBridge
         {
             Fleet fleet = World_AIW2.Instance.GetFleetByID( followFleetId );
             GameEntity_Squad flagship = fleet?.Centerpiece.GetSquad();
-            if ( flagship == null || now > followUntil ) { followFleetId = -1; return; }
-            if ( flagship.Planet != shotPlanet )
-                Show( flagship.Planet, shotKind >= ShotKind.Order ? shotKind : ShotKind.Order, "following " + followFleetName, 0 );
+            if ( flagship == null || now > followUntil ) { followFleetId = -1; galaxyFollow = false; return; }
+            ShotKind k = shotKind >= ShotKind.Order ? shotKind : ShotKind.Order;
             Planet dest = flagship.GetDestinationPlanet();
-            if ( dest == null || dest == flagship.Planet )
+            // the move order may take a moment to land, so don't call it arrived straight away
+            bool arrived = ( dest == null || dest == flagship.Planet ) && now - followStartedAt > 2f;
+            if ( galaxyFollow )
+            {
+                if ( arrived ) { galaxyFollow = false; Show( flagship.Planet, k, followFleetName + " arrived at " + flagship.Planet.Name, 0 ); }
+                else if ( flagship.Planet != shotPlanet ) ShowGalaxy( flagship.Planet, k, "following " + followFleetName );
+            }
+            else if ( flagship.Planet != shotPlanet )
+                Show( flagship.Planet, k, "following " + followFleetName, 0 );
+            if ( arrived )
             {
                 // arrived: stay a moment for the fight, then let other shots in
                 followFleetId = -1;
@@ -300,8 +393,23 @@ namespace LLMBridge
                 }
             }
 
-            if ( best == null ) return;
-            if ( best == shotPlanet ) { shotScore = bestScore; shotWhy = bestWhy; return; }
+            if ( best == null )
+            {
+                if ( shotKind > ShotKind.Auto && now - shotAt < HoldFor( shotKind ) ) return;
+                if ( galaxyShot && InGalaxy )
+                {
+                    // an overview has run its course: back to the planet view
+                    if ( now - shotAt >= OverviewHoldSeconds ) { SetGalaxy( false ); galaxyShot = false; shotKind = ShotKind.Auto; shotAt = now; }
+                    return;
+                }
+                if ( BridgeSettings.CameraOverviewSeconds > 0 && now - lastOverviewAt >= BridgeSettings.CameraOverviewSeconds && now - shotAt >= HoldFor( ShotKind.Auto ) )
+                {
+                    lastOverviewAt = now;
+                    ShowGalaxy( OverviewCentre(), ShotKind.Auto, "galaxy overview" );
+                }
+                return;
+            }
+            if ( best == shotPlanet && !InGalaxy ) { shotScore = bestScore; shotWhy = bestWhy; return; }
             bool currentStale = now - shotAt >= HoldFor( ShotKind.Auto );
             bool muchBetter = shotKind == ShotKind.Auto && bestScore > shotScore * 1.5;
             if ( shotKind > ShotKind.Auto && now - shotAt < HoldFor( shotKind ) ) return;

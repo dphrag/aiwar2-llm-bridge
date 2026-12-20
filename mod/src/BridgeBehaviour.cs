@@ -16,7 +16,7 @@ namespace LLMBridge
     /// </summary>
     public sealed class BridgeBehaviour : MonoBehaviour
     {
-        public const string ModVersion = "0.6.0";
+        public const string ModVersion = "0.6.1";
         private const int MaxRequestsPerFrame = 8;
 
         public static BridgeBehaviour Instance;
@@ -456,6 +456,8 @@ namespace LLMBridge
         public static int CameraIdleSeconds = 10;
         public static int CameraManualPauseSeconds = 30;
         public static int CameraZoom = 2400;
+        public static int CameraOverviewSeconds = 90;
+        public static bool CameraGalaxyFollow = true;
 
         public static void Reload()
         {
@@ -473,6 +475,8 @@ namespace LLMBridge
                 CameraIdleSeconds = Math.Max( 0, s.GetIntBySetting( "LLMBridge_CameraIdleSeconds" ) );
                 CameraManualPauseSeconds = Math.Max( 0, s.GetIntBySetting( "LLMBridge_CameraManualPauseSeconds" ) );
                 CameraZoom = Math.Max( 0, Math.Min( 3400, s.GetIntBySetting( "LLMBridge_CameraZoom" ) ) );
+                CameraOverviewSeconds = Math.Max( 0, s.GetIntBySetting( "LLMBridge_CameraOverviewSeconds" ) );
+                CameraGalaxyFollow = s.GetBoolBySetting( "LLMBridge_CameraGalaxyFollow" );
             }
             catch { /* settings table not ready yet: keep defaults */ }
         }

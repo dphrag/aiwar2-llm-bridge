@@ -311,7 +311,7 @@ namespace LLMBridge
             if ( byPlanet.Count > 0 && noPath.Count == byPlanet.Count && stopIds.Count == 0 )
                 throw new BridgeError( "no_path", "no route to " + target.Name + " from " + string.Join( ", ", noPath ) );
 
-            CameraDirector.Follow( fleet, ShotKind.Order, StateExporter.Clean( fleet.GetName() ) + " heading to " + target.Name );
+            CameraDirector.Follow( fleet, ShotKind.Order, StateExporter.Clean( fleet.GetName() ) + " heading to " + target.Name, pathLength );
             BridgeBehaviour.Log( "cmd move_fleet " + fleet.FleetID + " (" + StateExporter.Clean( fleet.GetName() ) + ") -> " + target.Name + " [" + target.Index + "], " + movers + " ships, " + pathLength + " hops" +
                                  ( stopIds.Count > 0 ? ", " + stopIds.Count + " stopped" : "" ) );
 

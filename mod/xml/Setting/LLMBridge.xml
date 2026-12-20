@@ -27,4 +27,10 @@
   <setting name="LLMBridge_CameraZoom" category="Game" subcategory="LLMBridge" display_name="Camera Zoom When It Moves"
       description="When the bridge moves the camera to a planet, centre it and zoom out this far (5 = closest, 3400 = furthest; around 2400 shows a whole system). 0 = leave the zoom alone."
       type="IntTextbox" default="2400" />
+  <setting name="LLMBridge_CameraOverviewSeconds" category="Game" subcategory="LLMBridge" display_name="Galaxy Overview Every (s)"
+      description="When nothing is happening, the auto-director opens the galaxy map over your territory for a few seconds, at most this often. 0 = never."
+      type="IntTextbox" default="90" />
+  <setting name="LLMBridge_CameraGalaxyFollow" category="Game" subcategory="LLMBridge" display_name="Follow Long Trips On The Galaxy Map"
+      description="A fleet Claude sends two or more hops away is followed on the galaxy map, then shown at its destination when it arrives."
+      type="BoolToggle" default="true" />
 </root>

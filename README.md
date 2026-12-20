@@ -72,8 +72,12 @@ So a viewer sees what matters, the mod moves the game's camera with the same cal
 notification. Each move has a priority: Claude pointing it (`view`) holds ~20 s, an order ~4 s,
 a close look (`get_planet`, `get_buildables`, `get_hacks`) ~3 s, an auto-director shot ~10 s
 (sooner if a much bigger fight starts). A fleet Claude sends is followed hop by hop until it
-arrives. The auto-director only considers planets you can see right now. If you switch planets
-yourself, it backs off. Camera moves are logged in `bridge.log`.
+arrives; on a trip of two or more hops it's followed on the galaxy map, and the camera drops into
+the destination when it gets there (setting "Follow Long Trips On The Galaxy Map"). When there's
+no fight or wave to show, the auto-director opens the galaxy map over your territory for ~10 s,
+at most every 90 s ("Galaxy Overview Every (s)", 0 = never); any planet shot closes it again.
+The auto-director only considers planets you can see right now. If you switch planets or open or
+close the galaxy map yourself, it backs off. Camera moves are logged in `bridge.log`.
 
 ## Connecting Claude (MCP server)
 
