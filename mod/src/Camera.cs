@@ -97,6 +97,19 @@ namespace LLMBridge
             if ( !InPlayableView )
                 throw new BridgeError( "not_now", "the game is showing a menu" );
 
+            if ( a.Has( "zoom" ) )
+            {
+                int z = a.Int( "zoom", 0 );
+                if ( z < 5 || z > 3400 ) throw new BridgeError( "bad_argument", "'zoom' must be 5-3400 (bigger = further out; the default shot uses " + BridgeSettings.CameraZoom + ")" );
+                zoomOverride = z;
+                lastClaudeShotAt = Now;
+                // re-frame the current planet if no other target is given
+                if ( !a.Has( "planet" ) && !a.Has( "fleet" ) )
+                {
+                    Planet here = Engine_AIW2.Instance.NonSim_GetPlanetBeingCurrentlyViewed();
+                    if ( here != null ) { frameOnArrival = here; frameUntil = Now + 3f; shotKind = ShotKind.Directed; shotAt = Now; shotWhy = a.Str( "why", "Claude adjusted the zoom" ); }
+                }
+            }
             if ( a.Has( "galaxy_map" ) )
             {
                 bool want = a.Bool( "galaxy_map", false );
@@ -114,7 +127,7 @@ namespace LLMBridge
                 Planet p = StateExporter.FindPlanet( a );
                 Request( p, ShotKind.Directed, a.Str( "why", "Claude is watching " + p.Name ) );
             }
-            else if ( !a.Has( "galaxy_map" ) )
+            else if ( !a.Has( "galaxy_map" ) && !a.Has( "zoom" ) )
             {
                 // no target: hand the camera back to the auto-director
                 lastClaudeShotAt = -999f;
@@ -131,6 +144,7 @@ namespace LLMBridge
             w.BeginObject();
             if ( viewed != null ) w.Prop( "planet", viewed.Index ).Prop( "planet_name", viewed.Name );
             w.Prop( "galaxy_map", Engine_AIW2.Instance.CurrentGameViewMode == GameViewMode.GalaxyMapView );
+            w.Prop( "zoom", (int)CurrentZoom ).Prop( "default_zoom", BridgeSettings.CameraZoom );
             w.Prop( "shot", shotKind.ToString().ToLowerInvariant() ).Prop( "why", shotWhy );
             if ( followFleetId >= 0 ) w.Prop( "following_fleet", followFleetId );
             if ( UserHasCamera ) w.Prop( "player_has_camera", true );
@@ -151,6 +165,7 @@ namespace LLMBridge
                 World_AIW2.Instance.SwitchViewToPlanet( p );
             expectedView = p;
             bool moved = shotPlanet != p;
+            if ( moved || zoomOverride > 0 ) { frameOnArrival = p; frameUntil = Now + 3f; }
             shotPlanet = p; shotKind = kind; shotAt = Now; shotWhy = why; shotScore = score;
             if ( moved ) BridgeBehaviour.Log( "camera: " + p.Name + " (" + kind.ToString().ToLowerInvariant() + ": " + why + ")" );
         }
@@ -161,6 +176,7 @@ namespace LLMBridge
         {
             if ( StateExporter.WhyNotInGame() != null || !InPlayableView ) return;
             float now = Now;
+            if ( frameOnArrival != null ) FrameTick( now );
             if ( now < nextTick ) return;
             nextTick = now + 0.25f;
 
@@ -187,6 +203,33 @@ namespace LLMBridge
                 AutoTick( now );
             }
         }
+
+        // ------------------------------------------------------------ framing
+
+        private static Planet frameOnArrival;
+        private static float frameUntil;
+        private static float zoomOverride; // from view{zoom}, for the next shot only
+
+        /// <summary>
+        /// After switching planets, centre on the middle of the gravity well and zoom out so the
+        /// whole system is in view (setting LLMBridge_CameraZoom; 0 leaves the zoom alone).
+        /// Waits until the view has actually arrived, since the switch can take a frame.
+        /// </summary>
+        private static void FrameTick( float now )
+        {
+            if ( now > frameUntil || Engine_AIW2.Instance.CurrentGameViewMode != GameViewMode.MainGameView ) { frameOnArrival = null; zoomOverride = 0; return; }
+            if ( Engine_AIW2.Instance.NonSim_GetPlanetBeingCurrentlyViewed() != frameOnArrival ) return;
+            float zoom = zoomOverride > 0 ? zoomOverride : BridgeSettings.CameraZoom;
+            frameOnArrival = null;
+            zoomOverride = 0;
+            if ( zoom <= 0 ) return;
+            CameraLogicWrapper cam = ArcenVisualOrganizer.Instance?.MainViewCameraWrapper;
+            if ( cam == null ) return;
+            Engine_AIW2.Instance.PresentationLayer.CenterPlanetViewOnPoint( Engine_AIW2.Instance.NonSim_GetPlanetBeingCurrentlyViewed(), Engine_AIW2.Instance.CombatCenter, false );
+            cam.SetCameraZoom( zoom );
+        }
+
+        public static float CurrentZoom => ArcenVisualOrganizer.Instance?.MainViewCameraWrapper?.GetCameraZoom() ?? 0f;
 
         private static void FollowTick( float now )
         {

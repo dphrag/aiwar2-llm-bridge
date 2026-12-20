@@ -64,6 +64,7 @@ cat "/mnt/c/Program Files (x86)/Steam/steamapps/common/AI War 2/PlayerData/LLMBr
 | Camera Auto-Director | on | when Claude is quiet, shows the biggest visible fight involving you, or a planet a wave is about to hit |
 | Auto-Director After (s) | 10 | how long Claude must be quiet first |
 | Leave My Camera Alone For (s) | 30 | after you move the view yourself, the bridge keeps its hands off |
+| Camera Zoom When It Moves | 2400 | when the bridge moves to a planet it centres the view and zooms out this far (5-3400); 0 = leave the zoom alone |
 
 ### Camera
 
@@ -160,7 +161,7 @@ Commands (all go through the game's own command queue, the same payloads its UI 
 | `build` | `planet`, `type` (`type_id` or name), optional `fleet` | fills that fleet line up to its cap at the planet (the game picks positions, like double-clicking the build button), or places a command station |
 | `hack` | `planet`, `hack`, optional `target` (entity id) | starts the hack with the hacker the game would pick |
 | `unlock_tech` | `tech` | one level of a tech |
-| `view` | `planet`, or `fleet` (follow it), and/or `galaxy_map` (bool); optional `why`; none = back to the auto-director | points the camera |
+| `view` | `planet`, or `fleet` (follow it), and/or `galaxy_map` (bool), `zoom` (5-3400, this shot only); optional `why`; none = back to the auto-director | points the camera |
 | `camera` | | where the camera is and why |
 
 A command is checked first (the reply is an error with a reason if the game would refuse it),

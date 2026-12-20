@@ -201,6 +201,7 @@ server.registerTool("view", {
     planet: planet.optional(),
     fleet: fleet.optional(),
     galaxy_map: z.boolean().optional().describe("true = galaxy map view, false = planet view"),
+    zoom: z.number().int().min(5).max(3400).optional().describe("Camera distance for this shot: 5 = closest, 3400 = furthest. Shots normally frame the whole system; go lower to show a fight up close"),
     why: z.string().optional().describe("Short reason, shown in logs (e.g. 'watching the assault on Bal')"),
   },
   annotations: order,

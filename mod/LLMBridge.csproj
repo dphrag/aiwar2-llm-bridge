@@ -39,6 +39,7 @@
     <Reference Include="ArcenUniversal"><HintPath>$(AIW2Root)/ReliableDLLStorage/ArcenDLLs/ArcenUniversal.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="ArcenAIW2Core"><HintPath>$(AIW2Root)/ReliableDLLStorage/ArcenDLLs/ArcenAIW2Core.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="AIWarExternalCode"><HintPath>$(AIW2Root)/ReliableDLLStorage/ArcenDLLs/AIWarExternalCode.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="ArcenAIW2Visualization"><HintPath>$(AIW2Root)/ReliableDLLStorage/ArcenDLLs/ArcenAIW2Visualization.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="AIWarExternalDeepProcessingCode"><HintPath>$(AIW2Root)/ReliableDLLStorage/ArcenDLLs/AIWarExternalDeepProcessingCode.dll</HintPath><Private>false</Private></Reference>
 
     <Reference Include="UnityEngine"><HintPath>$(AIW2Root)/ReliableDLLStorage/UnityEngine.dll</HintPath><Private>false</Private></Reference>

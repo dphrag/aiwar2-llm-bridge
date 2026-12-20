@@ -24,4 +24,7 @@
   <setting name="LLMBridge_CameraManualPauseSeconds" category="Game" subcategory="LLMBridge" display_name="Leave My Camera Alone For (s)"
       description="After you move the view yourself, the bridge doesn't move the camera for this many seconds."
       type="IntTextbox" default="30" />
+  <setting name="LLMBridge_CameraZoom" category="Game" subcategory="LLMBridge" display_name="Camera Zoom When It Moves"
+      description="When the bridge moves the camera to a planet, centre it and zoom out this far (5 = closest, 3400 = furthest; around 2400 shows a whole system). 0 = leave the zoom alone."
+      type="IntTextbox" default="2400" />
 </root>
