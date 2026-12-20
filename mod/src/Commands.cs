@@ -85,6 +85,7 @@ namespace LLMBridge
         private const int ContestedQuietSeconds = 30;
         /// <summary>Planet -> last game second hostile threat was massing there next to a planet of yours.</summary>
         private static readonly SCG.Dictionary<int, int> GatheringAt = new SCG.Dictionary<int, int>();
+        private static readonly SCG.Dictionary<string, string> WaveTexts = new SCG.Dictionary<string, string>(); // wave key -> warning text, built once
         private const int GatheringQuietSeconds = 90;
         /// <summary>Planets that have been yours this session (so getting one back reads "recovered").</summary>
         private static readonly SCG.HashSet<int> EverMine = new SCG.HashSet<int>();
@@ -102,14 +103,14 @@ namespace LLMBridge
             public readonly SCG.HashSet<int> Contested = new SCG.HashSet<int>();                    // planets with my units facing a real hostile threat
             public readonly SCG.Dictionary<int, string> Gathering = new SCG.Dictionary<int, string>(); // planet -> "threat X at P next to Q"
             public readonly SCG.HashSet<int> Remains = new SCG.HashSet<int>();                      // planets with my command station's remains
-            public readonly SCG.HashSet<string> Waves = new SCG.HashSet<string>();
+            public readonly SCG.Dictionary<string, string> Waves = new SCG.Dictionary<string, string>(); // wave key -> readable warning
             public int AipRecords;
 
             public static Watch Take( Faction me )
             {
                 var x = new Watch();
                 World_AIW2 world = World_AIW2.Instance;
-                if ( eventsFor != World.Instance ) { eventsFor = World.Instance; EverMine.Clear(); ContestedAt.Clear(); GatheringAt.Clear(); ClaudeHackers.Clear(); }
+                if ( eventsFor != World.Instance ) { eventsFor = World.Instance; EverMine.Clear(); ContestedAt.Clear(); GatheringAt.Clear(); ClaudeHackers.Clear(); WaveTexts.Clear(); }
                 bool minimalFog = AIWar2GalaxySettingQuickAccess.GalaxyMinimalFogOfWar;
                 var heading = new SCG.HashSet<int>(); // planets a fleet of mine is on its way to
                 foreach ( Fleet fleet in world.Fleets( me, FleetStatus.CenterpieceMustLive ) )
@@ -132,7 +133,12 @@ namespace LLMBridge
                     if ( dest >= 0 ) heading.Add( dest );
                     if ( fleet.Category == FleetCategory.PlayerPlanetaryCommand && c.SecondsSpentAsRemains >= 0 && c.Planet != null ) x.Remains.Add( c.Planet.Index );
                     // only hacks Claude started; the game runs some on its own (e.g. the home station's exploration hack)
-                    if ( c.ActiveHack != null && ClaudeHackers.Contains( c.PrimaryKeyID ) ) x.Hacks[c.PrimaryKeyID] = c.ActiveHack.InternalName;
+                    if ( c.ActiveHack != null && ClaudeHackers.Contains( c.PrimaryKeyID ) )
+                    {
+                        GameEntity_Squad ht = world.GetEntityByID_Squad( c.ActiveHack_Target );
+                        Planet hp = world.GetPlanetByIndex( (short)c.ActiveHack_Planet );
+                        x.Hacks[c.PrimaryKeyID] = StateExporter.Clean( c.ActiveHack.GetDisplayName( ht?.TypeData, false ) ) + ( hp != null ? " at " + hp.Name : "" );
+                    }
                 }
                 var mineTotal = new SCG.Dictionary<int, int>();
                 var threatAt = new SCG.Dictionary<int, int>();
@@ -167,9 +173,30 @@ namespace LLMBridge
                         }
                 }
                 foreach ( PlannedWave wave in WaveUtils.KnownWavesAgainstHumanWorlds )
-                    x.Waves.Add( wave.SendingFactionIndex + ":" + wave.targetPlanetIdx + ":" + wave.gameTimeInSecondsForLaunchWave );
+                {
+                    string key = wave.SendingFactionIndex + ":" + wave.targetPlanetIdx + ":" + wave.gameTimeInSecondsForLaunchWave;
+                    if ( x.Waves.ContainsKey( key ) ) continue;
+                    if ( !WaveTexts.TryGetValue( key, out string text ) ) WaveTexts[key] = text = WaveText( wave );
+                    x.Waves[key] = text;
+                }
                 x.AipRecords = GlobalAIWorldBaseInfo.Instance?.AIPChangeHistory.Count ?? 0;
                 return x;
+            }
+
+            /// <summary>"new wave warning: reconquest 12.4 at Windsor in 90 s (from Tyr-Mirith)"; the text is built when first seen.</summary>
+            private static string WaveText( PlannedWave wave )
+            {
+                try
+                {
+                    Faction from = World_AIW2.Instance.GetFactionByIndex( wave.SendingFactionIndex );
+                    string kind = wave.isActuallyACrossPlanetAttack ? "cross-planet attack" : wave.isReconquestWave ? "reconquest wave" :
+                        wave.isExogalacticWormholeWave ? "exogalactic wave" : wave.IsAstroTrainWave ? "astro train" : "wave";
+                    string str = !wave.isActuallyACrossPlanetAttack && from != null ? " " + StateExporter.Str( wave.CalculateStrengthOfWave( from ) ) : "";
+                    int inS = Math.Max( 0, wave.gameTimeInSecondsForLaunchWave - World_AIW2.Instance.GameSecond );
+                    string src = !wave.isActuallyACrossPlanetAttack && wave.planetWithWarpGateIdx >= 0 ? " (from " + PlanetName( wave.planetWithWarpGateIdx ) + ")" : "";
+                    return "new wave warning: " + kind + str + " at " + PlanetName( wave.targetPlanetIdx ) + " in " + inS + " s" + src;
+                }
+                catch { return "new wave warning"; }
             }
 
             private static string PlanetName( int i ) => World_AIW2.Instance.GetPlanetByIndex( (short)i )?.Name ?? ( "planet " + i );
@@ -228,8 +255,8 @@ namespace LLMBridge
                     GatheringAt[kv.Key] = gs;
                     if ( !a.Gathering.ContainsKey( kv.Key ) && !seenRecently ) Add( kv.Value );
                 }
-                foreach ( string w in b.Waves )
-                    if ( !a.Waves.Contains( w ) ) Add( "new wave warning" );
+                foreach ( var w in b.Waves )
+                    if ( !a.Waves.ContainsKey( w.Key ) ) Add( w.Value );
                 // AIP changes with the game's own reason (its AIP history); they don't wake on their own
                 GlobalAIWorldBaseInfo ai = GlobalAIWorldBaseInfo.Instance;
                 if ( ai != null )
@@ -1119,8 +1146,11 @@ namespace LLMBridge
             CameraDirector.Request( planet, ShotKind.Order, "placing a command station at " + planet.Name );
             BridgeBehaviour.Log( "cmd build command station " + pick.Type.InternalName + " at " + planet.Name + " [" + planet.Index + "]" );
             GameChat.Say( "placing a " + Name( pick.Type ) + " at " + planet.Name, planet );
+            bool paused = World.Instance.IsPaused;
             return new Deferred
             {
+                // placing takes game time, so while paused there's nothing to wait for
+                TimeoutSeconds = paused ? 0f : 3f,
                 Done = () => planet.GetCommandStationOrNull() != null,
                 Write = ( w, timedOut ) =>
                 {
@@ -1130,7 +1160,7 @@ namespace LLMBridge
                         .Prop( "planet", planet.Index ).Prop( "metal", pick.Metal )
                         .Prop( "verified", !timedOut );
                     if ( cs != null ) w.Prop( "id", cs.PrimaryKeyID );
-                    if ( timedOut ) w.Prop( "note", "queued; the game places it when it finds a spot, which has taken 20-60 game seconds, then it builds as metal flows in. Check get_planet_detail later instead of ordering it again" );
+                    if ( timedOut ) w.Prop( "note", "queued; the game places it when it finds a spot, which has taken 20-60 game seconds" + ( paused ? " (the game is paused, so not yet)" : "" ) + ", then it builds as metal flows in. Check get_planet_detail later instead of ordering it again" );
                     w.EndObject();
                 },
             };

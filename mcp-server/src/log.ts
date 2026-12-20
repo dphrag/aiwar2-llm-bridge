@@ -55,11 +55,14 @@ export class ActivityLog {
     return String(f);
   }
 
-  /** Remember planet and fleet names from a get_state reply, for readable lines later. */
+  /** Remember planet and fleet names from any reply that carries them, for readable lines later. */
   learn(op: string, result: any) {
-    if (op !== "get_state" || !result) return;
-    for (const p of result.planets ?? []) this.names.planets.set(p.i, p.name);
-    for (const f of result.fleets ?? []) this.names.fleets.set(f.id, f.name);
+    if (!result || typeof result !== "object") return;
+    const src = op === "advance" ? result.changes ?? {} : result;
+    for (const p of src.planets ?? []) if (typeof p?.i === "number" && p.name) this.names.planets.set(p.i, p.name);
+    for (const f of src.fleets ?? []) if (typeof f?.id === "number" && f.name) this.names.fleets.set(f.id, f.name);
+    if (typeof result.planet === "number" && typeof result.planet_name === "string") this.names.planets.set(result.planet, result.planet_name);
+    if (op === "get_planet" && typeof result.i === "number" && result.name) this.names.planets.set(result.i, result.name);
   }
 
   /** Log a bridge call with a one-line summary of what happened. */
