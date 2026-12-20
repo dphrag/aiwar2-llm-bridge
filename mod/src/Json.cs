@@ -41,6 +41,16 @@ namespace LLMBridge
             return this;
         }
 
+        /// <summary>Inserts already-written "k":v pairs (no braces) into the open object.</summary>
+        public JsonWriter RawProps( string props )
+        {
+            if ( string.IsNullOrEmpty( props ) ) return this;
+            if ( needComma.Peek() ) sb.Append( ',' );
+            needComma.Pop(); needComma.Push( true );
+            sb.Append( props );
+            return this;
+        }
+
         public JsonWriter Null() { BeforeValue(); sb.Append( "null" ); return this; }
         public JsonWriter Value( string s ) { BeforeValue(); if ( s == null ) sb.Append( "null" ); else WriteString( s ); return this; }
         public JsonWriter Value( bool b ) { BeforeValue(); sb.Append( b ? "true" : "false" ); return this; }

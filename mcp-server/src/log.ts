@@ -97,7 +97,7 @@ function describe(log: ActivityLog, op: string, a: Record<string, any>): string 
     case "unlock_tech": return `unlock ${a.tech}`;
     case "advance": return `advance ${a.seconds}s`;
     case "set_speed": return `set speed ${a.offset}`;
-    case "get_planet": case "get_buildables": case "get_hacks": return `${op} ${log.planet(a.planet)}`;
+    case "get_planet": case "get_buildables": case "get_hacks": return a.planet === undefined ? op : `${op} ${log.planet(a.planet)}`;
     case "get_fleet": return `get_fleet ${log.fleet(a.fleet)}`;
     case "view": return `camera to ${a.fleet !== undefined ? log.fleet(a.fleet) : a.planet !== undefined ? log.planet(a.planet) : a.galaxy_map ? "galaxy map" : "auto"}`;
     default: return op;
@@ -121,6 +121,7 @@ function summarize(log: ActivityLog, op: string, a: Record<string, any>, r: any)
     }
     case "get_fleet": return `looked at fleet ${r.name}: ${(r.lines ?? []).length} lines, strength ${r.strength}`;
     case "get_buildables": {
+      if (r.planets) return `checked what's buildable everywhere: ${r.planets.reduce((n: number, p: any) => n + p.items.length, 0)} lines on ${r.planets.length} planets`;
       const ok = (r.items ?? []).filter((i: any) => i.can_build).length;
       return `checked the build menu at ${r.planet_name}: ${ok}/${(r.items ?? []).length} buildable`;
     }
@@ -144,7 +145,7 @@ function summarize(log: ActivityLog, op: string, a: Record<string, any>, r: any)
     case "move_fleet": {
       const parts = [`sent ${log.fleet(r.fleet)} to ${r.to_name}`];
       if (r.ships) parts.push(`${r.ships} ships, ${r.hops} hop${r.hops === 1 ? "" : "s"}`);
-      if (r.stopped) parts.push(`${r.stopped} stopped there`);
+      if (r.stopped_at_target) parts.push(`${r.stopped_at_target} already there stopped`);
       return parts.join(", ");
     }
     case "stop_fleet": return `stopped ${log.fleet(r.fleet)}${r.planet_name ? ` at ${r.planet_name}` : ""}`;

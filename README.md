@@ -158,7 +158,7 @@ Newline-delimited JSON over `127.0.0.1:39871`. Every request gets one reply line
 | `get_planet` | `planet`: index or name | visible units grouped by faction, type and mark, plus hacking/science left. Your flags show as `try_to_capture` / `avoid` when on. With claimable units, `claiming` says whether the game is claiming them (`automatic`) or what blocks it (`planet_not_yours`, `ai_units_block_claiming`), and each has its `wait_s`; hostile units your ships won't shoot unprompted have `target`: `needs_try_to_capture`, `attack_order_only` or `never` |
 | `get_fleet` | `fleet`: id or name | the fleet's lines: type, mark, count, cap |
 | `snapshot_now` | | writes `state.json` now |
-| `get_buildables` | `planet` | what the planet's build menu offers you: `fleets` (id → name) once, then items: type, mark, metal each, fleet id, built/cap, `can_build` + `reason` |
+| `get_buildables` | optional `planet` | without a planet: only lines that can still be built, on every planet where you have builders. With one: what the planet's build menu offers you: `fleets` (id → name) once, then items: type, mark, metal each, fleet id, built/cap, `can_build` + `reason` |
 | `get_hacks` | `planet` | hacks the sidebar offers there: `hack_id`, target id, hacking cost (or per second), duration, AIP on completion, `can_hack` + `reason`; plus your hacks running against that planet (from any hacker) with progress. Target-menu hacks (Sabotage) are listed once per target; ship-line grant hacks have `needs_choice` and `choices` (ship line, ships, strength, `can`) for `default_hacker` |
 | `get_techs` | `all`: include techs that help none of your fleets | `tech_id`, name, level, science cost, `can_unlock` + `reason` |
 
@@ -167,9 +167,9 @@ Commands (all go through the game's own command queue, the same payloads its UI 
 | op | args | does |
 |---|---|---|
 | `pause` / `unpause` | | |
-| `advance` | `seconds` (1-600), optional `wake` (default true) | unpauses, runs up to that many game seconds, pauses again. With `wake` it stops at the end of the first game second something happened: a fleet arrived, stopped or was lost, a hack ended, a planet changed hands or was explored, enemies appeared where you have units, a new wave warning. Replies `{from, to, woke_early, events, changes}`; `changes` holds every `get_state` piece that changed (resources, aip, threat, waves, factions, fleets + `fleets_gone`, planets) in the same shapes |
+| `advance` | `seconds` (1-600), optional `wake` (default true) | unpauses, runs up to that many game seconds, pauses again. With `wake` it stops at the end of the first game second something happened: all of a fleet's ships arrived (or stopped), a fleet was lost, a hack Claude started ended (not the game's own), a planet changed hands or was explored, mobile enemies of at least 1 strength appeared where you have units (once per fight: again only after 30 quiet seconds), a new wave warning. Replies `{from, to, woke_early, events, changes}`; `changes` holds every `get_state` piece that changed (resources, aip, threat, waves, factions, fleets + `fleets_gone`, planets) in the same shapes |
 | `set_speed` | `offset` (0 = normal; range in the reply) | game speed |
-| `move_fleet` | `fleet`, `planet` | sends every ship of the fleet that can move, pathing through wormholes; ships already at `planet` but heading away stop there |
+| `move_fleet` | `fleet`, `planet` | sends every ship of the fleet that can move, pathing through wormholes; ships already at `planet` but heading away stop there (`stopped_at_target` in the reply) |
 | `stop_fleet` | `fleet` | cancels the fleet's move orders (ships in transit stop where they are) |
 | `attack` | `fleet`, `target` (unit id) | every movable ship attacks that unit; ships elsewhere get a path there with the attack queued after it (the game's own planet-order redirect). A direct order also works on units that need `try_to_capture` or are manual-target only |
 | `set_planet_flag` | `planet`, `flag` (`try_to_capture` / `do_not_path_through`), `on` | the planet menu's per-planet toggles; read back to verify. Ships only shoot an AI command station or warp gate (and so capture the planet) with `try_to_capture` on, or when ordered to with `attack` |
@@ -181,9 +181,11 @@ Commands (all go through the game's own command queue, the same payloads its UI 
 
 A command is checked first (the reply is an error with a reason if the game would refuse it),
 then queued. The reply waits until the effect shows in the game (destination set, units placed,
-hack running, level up), at most 3 s, and says `"verified": true`; `false` plus a `note` means it
-was queued but nothing changed yet. Of the hacks that need a submenu choice, target menus (Sabotage)
-and ship-line grants are supported; picking a planet, a necropolis or an Apkallu structure isn't yet.
+hack running, level up), at most 3 s (8 s for `build`), and says `"verified": true`; `false` plus a `note` means it
+was queued but nothing changed yet. Of the hacks that need a submenu choice, target menus (Sabotage),
+ship-line grants and the game's generic item menus (contacting Outguard or a beacon faction, and any
+hack built the same way) are supported; picking a planet, a necropolis or an Apkallu structure isn't yet.
+`build` waits until the game stops placing units (up to 8 s) and reports how many it placed.
 Claiming neutral units needs no command: the game claims them by metal flow once the planet is yours
 and no AI unit there blocks it. Commands are applied while the game is paused too. Every command and every refusal goes to `bridge.log`.
 
@@ -202,9 +204,9 @@ display name without spaces (orders accept either).
 
 - `time`: `game_second`, `paused`, `speed_offset` (0 = default speed)
 - `me`: your faction index and name
-- `resources`: metal (stored, storage, income/spend per second), energy (net, produced, used), science, hacking
+- `resources`: metal (stored, storage, income/spend per second), energy (net, produced, used), science, hacking, `hacking_committed` (what running hacks cost when they finish)
 - `aip`: current, total, floor, reduction
-- `threat`: the top bar's Threat counter
+- `threat`: the top bar's Threat counter, plus `in_sight` (`[planet, threat]` on planets you can see now) and `out_of_sight` (the rest)
 - `waves`: incoming AI waves you've been warned about: target planet, launch countdown, strength
 - `fleets`: your fleets: id, name, kind, planet, destination, flagship id, strength
 - `planets`: explored planets: `i`, `name`, `links`, `intel`, `owner` (faction index), `mark` (AI planets),
@@ -219,7 +221,10 @@ Strengths are divided by 1000, like the game displays them.
 Only what the player could see in the game's UI:
 - Every planet's name, position and links are on the galaxy map. Owner, mark and strength
   appear once a planet is explored (`intel` other than `unexplored`).
-- Explored-but-not-watched planets show the last data seen, marked `stale` / `last_seen`.
+- Explored planets out of sight are reported as they were when last seen (`last_seen`, enemy `stale`):
+  owner, strengths, capture AIP and the unit list are frozen when vision is lost. The game's own planet
+  tooltip keeps counting remembered units at their current strength; the bridge doesn't. With the galaxy
+  setting Minimal Fog of War everything stays live, as the game shows it.
 - Units are listed only if the game says the player can see them. Hostile cloaked ships
   appear only as a `cloaked` count and strength, like the planet sidebar shows them.
 - Waves appear only once the game is warning you about them.

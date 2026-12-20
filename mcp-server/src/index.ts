@@ -9,7 +9,7 @@ import { z } from "zod";
 import { BridgeClient, HOST } from "./bridge.js";
 import { ActivityLog, type Kind } from "./log.js";
 
-const VERSION = "0.4.0";
+const VERSION = "0.5.0";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.LLMBRIDGE_PORT ?? 39871);
 const logDir = process.env.LLMBRIDGE_LOG_DIR ?? path.resolve(here, "..", "..", "logs");
@@ -29,12 +29,14 @@ Conventions:
 - Static facts are sent once: call get_map at the start (every planet's links, and the factions). get_game_state then lists explored planets in full and unexplored ones as [i, name].
 - Unit types are named by "type" (display name); "type_id" appears only when it differs from the name without spaces. Orders accept either.
 - Fields that would be false, zero or empty are left out.
+- Planets out of sight are shown as they were when last seen (last_seen = game second; enemy "stale": true), so their numbers don't change until you see them again.
+- Structures you can target show "hp" (percent) once damaged.
 - Strength numbers are the game's displayed strength (raw / 1000). Metal, science and hacking are raw amounts.
 - AIP (AI Progress) is how angry the AI is. Capturing planets (destroying their command station) and some hacks raise it; the AI's waves and reinforcements scale with it. Spend it deliberately.
 - Capturing an AI planet: your ships do NOT shoot its command station or warp gate on their own. Either set_planet_flag(planet, "try_to_capture", true) there (as the player toggles in the planet menu), or order an attack on the station with attack. get_planet_detail marks such units with "target": "needs_try_to_capture" and shows the planet's flags in my_flags. Once the station is dead, build a command station there.
 - Neutral (claimable) units are claimed automatically by metal flow once the planet is yours and no AI blockers remain; there is no claim order. Their "status" in get_planet_detail says what's holding them up.
 - The game runs in real time. Orders work while paused, so a good rhythm is: pause, look, give orders, then advance(seconds) to let time pass and come back paused.
-- advance stops early when something happens (fleet arrived or lost, hack ended, planet changed hands or explored, enemies where you have units, new wave warning) and returns those events plus every get_game_state piece that changed (resources, AIP, waves, fleets, planets). So advance generously and don't re-read get_game_state after it; use get_planet_detail when you need unit-level detail.
+- advance stops early when something happens (all of a fleet's ships arrived, a fleet was lost, a hack you started ended, a planet changed hands or was explored, mobile enemies showed up where you have units, a new wave warning) and returns those events plus every get_game_state piece that changed (resources, AIP, waves, fleets, planets). So advance generously and don't re-read get_game_state after it; use get_planet_detail when you need unit-level detail.
 - Use batch to send several orders (or reads) in one call.
 - Orders are checked before they are queued; a refusal says why. A reply with "verified": false means it was queued but the effect wasn't visible yet.
 - The game's camera follows what you do (orders, close looks) so a viewer can watch; use view to point it deliberately.
@@ -117,9 +119,10 @@ server.registerTool("get_fleet", {
 
 server.registerTool("get_buildables", {
   title: "Build menu at a planet",
-  description: "What you can build at a planet: each line's type_id, mark, metal each, owning fleet, built/cap, and can_build with a reason. " +
-    "Command stations appear when you have a mobile fleet flagship at a planet without one.",
-  inputSchema: { planet },
+  description: "What you can build at a planet: each line's type, mark, metal each, owning fleet, built/cap, and can_build with a reason. " +
+    "Command stations appear when you have a mobile fleet flagship at a planet without one. " +
+    "Without a planet: only the lines that can still be built, on every planet where you have builders (use it when metal piles up).",
+  inputSchema: { planet: planet.optional() },
   annotations: read,
 }, (a) => call("READ", "get_buildables", a));
 
@@ -127,7 +130,8 @@ server.registerTool("get_hacks", {
   title: "Hacks at a planet",
   description: "Hacks available at a planet (hack_id, target id, hacking point cost or cost per second, duration, AIP on completion, can_hack with a reason), " +
     "plus your hacks already running against it with progress. Hacks that pick a target from a menu (e.g. Sabotage) are listed once per target. " +
-    "Hacks that grant a ship line have needs_choice and a choices list (choice id, ships, strength, can) for the hacker shown as default_hacker.",
+    "Hacks that need a choice (ship lines to steal, factions or groups to contact) have needs_choice and a choices list; pass one as hack's choice. " +
+    "hacking_committed is what running hacks will cost when they finish.",
   inputSchema: { planet },
   annotations: read,
 }, (a) => call("READ", "get_hacks", a));
@@ -226,7 +230,7 @@ server.registerTool("hack", {
     planet,
     hack: z.string().describe("hack_id (or name) from get_hacks"),
     target: z.number().int().optional().describe("Target entity id, when the hack has several targets (e.g. which unit to Sabotage)"),
-    choice: z.string().optional().describe("For hacks with needs_choice: the choice id (ship line type_id) from get_hacks"),
+    choice: z.string().optional().describe("For hacks with needs_choice: the choice (its \"choice\" value, or for ship lines the name) from get_hacks"),
     hacker: z.union([z.number().int(), z.string()]).optional().describe("Fleet whose flagship or station does the hack (it also receives a granted ship line). Default: the game's pick, default_hacker in get_hacks"),
   },
   annotations: order,

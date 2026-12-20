@@ -174,8 +174,10 @@ namespace LLMBridge
                 .Prop( "energy_produced", Num( me.EnergyProduction ) )
                 .Prop( "energy_used", Num( me.EnergyConsumption ) )
                 .Prop( "science", me.StoredScience.IntValue )
-                .Prop( "hacking", me.StoredHacking.IntValue )
-                .EndObject();
+                .Prop( "hacking", me.StoredHacking.IntValue );
+            int committed = HackingUtils.CalculateActiveHackingCosts( me ).IntValue;
+            if ( committed > 0 ) w.Prop( "hacking_committed", committed ); // running hacks pay when they finish
+            w.EndObject();
         }
 
         private static long Num( FInt v ) => v.IntValue;
@@ -208,8 +210,27 @@ namespace LLMBridge
             }
             w.BeginObject()
                 .Prop( "against_humans", vsHumans / 1000.0 )
-                .Prop( "against_others", vsOthers / 1000.0 )
-                .EndObject();
+                .Prop( "against_others", vsOthers / 1000.0 );
+            // the part you can locate: explored planets' threat as get_state shows it; the rest is out of sight
+            bool minimalFog = AIWar2GalaxySettingQuickAccess.GalaxyMinimalFogOfWar;
+            long located = 0;
+            var where = new SCG.List<SCG.KeyValuePair<int, int>>();
+            foreach ( Planet planet in World_AIW2.Instance.Planets( false ) )
+            {
+                if ( !Watched( planet ) ) continue;
+                Window_InGameHoverPlanetInfo.GetPlanetFactionalData( planet, out int threat, out int _, out int _, out int _, out int _, out int _,
+                    out Faction _, out Faction _, out Faction _, minimalFog );
+                if ( threat >= 100 ) { where.Add( new SCG.KeyValuePair<int, int>( planet.Index, threat ) ); located += threat; }
+            }
+            if ( where.Count > 0 )
+            {
+                where.Sort( ( a, b ) => b.Value.CompareTo( a.Value ) );
+                w.Key( "in_sight" ).BeginArray();
+                foreach ( var kv in where ) w.BeginArray().Value( kv.Key ).Value( Str( kv.Value ) ).EndArray();
+                w.EndArray();
+            }
+            if ( vsHumans > located ) w.Prop( "out_of_sight", ( vsHumans - located ) / 1000.0 );
+            w.EndObject();
         }
 
         private static void WriteWaves( JsonWriter w )
@@ -402,6 +423,24 @@ namespace LLMBridge
             w.Prop( "intel", IntelName( p.IntelLevel ) );
             if ( !Explored( p ) ) return;
 
+            if ( !Watched( p ) )
+                w.Prop( "last_seen", p.GetGameSecondLastHadVision() );
+            if ( FreezeIntel && !Watched( p ) ) w.RawProps( FrozenFor( p ).Intel );
+            else WriteIntelProps( w, p, me, minimalFog );
+
+            PlanetFaction mine = p.GetPlanetFactionForFaction( me );
+            if ( mine != null )
+            {
+                // your planets always try to keep themselves; the flag only means something elsewhere
+                if ( p.GetControllingFactionType() != FactionType.Player && mine.GetPlanetFactionBooleanFlag( PlanetFactionBooleanFlag.TryToCapture ) )
+                    w.Prop( "try_to_capture", true );
+                if ( mine.GetPlanetFactionBooleanFlag( PlanetFactionBooleanFlag.DoNotPathThrough ) ) w.Prop( "avoid", true );
+            }
+        }
+
+        /// <summary>What vision tells you about a planet: owner, strengths, capture cost.</summary>
+        private static void WriteIntelProps( JsonWriter w, Planet p, Faction me, bool minimalFog )
+        {
             Faction owner = p.GetControllingFaction();
             if ( owner != null && owner.Type != FactionType.NaturalObject )
             {
@@ -410,9 +449,6 @@ namespace LLMBridge
             }
             else if ( owner != null && p.PrimaryInfluencingFaction != -1 )
                 w.Prop( "influenced_by", (int)p.PrimaryInfluencingFaction );
-
-            if ( !Watched( p ) )
-                w.Prop( "last_seen", p.GetGameSecondLastHadVision() );
 
             Window_InGameHoverPlanetInfo.GetPlanetFactionalData( p,
                 out int threat, out int guard, out int myTotal, out int myMobile, out int myAlliedTotal, out int myAlliedMobile,
@@ -432,9 +468,51 @@ namespace LLMBridge
             {
                 int captureAip = mine.AIPLeftFromCommandStation + mine.AIPLeftFromWarpGate;
                 if ( captureAip > 0 ) w.Prop( "capture_aip", captureAip );
-                if ( mine.GetPlanetFactionBooleanFlag( PlanetFactionBooleanFlag.TryToCapture ) ) w.Prop( "try_to_capture", true );
-                if ( mine.GetPlanetFactionBooleanFlag( PlanetFactionBooleanFlag.DoNotPathThrough ) ) w.Prop( "avoid", true );
             }
+        }
+
+        // ---------------------------------------------------------------- frozen intel
+
+        /// <summary>
+        /// The game's planet tooltip keeps counting remembered enemy units at their current strength after
+        /// vision is lost. A planet out of sight is reported as it was when last seen instead (unless the
+        /// galaxy uses minimal fog of war): owner, strengths, capture cost and the unit list.
+        /// </summary>
+        private sealed class Frozen { public string Intel; public string Factions; }
+        private static readonly SCG.Dictionary<int, Frozen> frozen = new SCG.Dictionary<int, Frozen>();
+        private static readonly SCG.HashSet<int> watchedLastTick = new SCG.HashSet<int>();
+        private static World frozenFor;
+
+        private static bool FreezeIntel => !AIWar2GalaxySettingQuickAccess.GalaxyMinimalFogOfWar;
+
+        /// <summary>Every couple of seconds: note which planets are in sight, freeze the ones that just left it.</summary>
+        public static void IntelTick()
+        {
+            if ( frozenFor != World.Instance ) { frozen.Clear(); watchedLastTick.Clear(); frozenFor = World.Instance; }
+            if ( !FreezeIntel || WhyNotInGame() != null ) return;
+            foreach ( Planet p in World_AIW2.Instance.Planets( false ) )
+            {
+                if ( !Explored( p ) ) continue;
+                if ( Watched( p ) ) { watchedLastTick.Add( p.Index ); frozen.Remove( p.Index ); }
+                else if ( watchedLastTick.Remove( p.Index ) ) Capture( p );
+            }
+        }
+
+        private static Frozen FrozenFor( Planet p ) =>
+            frozen.TryGetValue( p.Index, out Frozen f ) ? f : Capture( p ); // never seen in sight since load: freeze what the game shows now
+
+        private static Frozen Capture( Planet p )
+        {
+            Faction me = Me;
+            bool minimalFog = AIWar2GalaxySettingQuickAccess.GalaxyMinimalFogOfWar;
+            string intel = Frag( w => { w.BeginObject(); WriteIntelProps( w, p, me, minimalFog ); w.EndObject(); } );
+            var f = new Frozen
+            {
+                Intel = intel.Length > 2 ? intel.Substring( 1, intel.Length - 2 ) : "",
+                Factions = Frag( w => WriteFactionGroups( w, p, me, out bool _ ) ),
+            };
+            frozen[p.Index] = f;
+            return f;
         }
 
         /// <summary>Why neutral units here aren't being claimed (MetalFlowPlanning.GetIsClaimingBlockedOn), or null.</summary>
@@ -478,6 +556,7 @@ namespace LLMBridge
             public readonly SCG.List<int> Ids = new SCG.List<int>();
             public GameEntity_Squad First;
             public long ClaimMetal; public bool Claimable;
+            public long Hull, MaxHull;
         }
 
         private sealed class FactionGroups
@@ -509,10 +588,22 @@ namespace LLMBridge
             if ( scienceLeft > 0 ) w.Prop( "science_left", scienceLeft );
 
             // my flags: try_to_capture / avoid are in the core fields above, present only when on
+            w.Key( "factions" );
+            bool anyClaimable = false;
+            if ( FreezeIntel && !Watched( p ) ) w.Raw( FrozenFor( p ).Factions );
+            else WriteFactionGroups( w, p, me, out anyClaimable );
+            // claiming is automatic (a metal flow) once nothing blocks it
+            if ( anyClaimable ) w.Prop( "claiming", ClaimBlocker( p ) ?? "automatic" );
+
+            w.EndObject();
+        }
+
+        /// <summary>The visible units at a planet, by faction, then type and mark (get_planet's "factions").</summary>
+        private static void WriteFactionGroups( JsonWriter w, Planet p, Faction me, out bool anyClaimable )
+        {
+            anyClaimable = false;
             PlanetFaction myFlags = p.GetPlanetFactionForFaction( me );
             string claimBlocker = ClaimBlocker( p );
-            bool anyClaimable = false;
-
             // group visible entities by faction, then by type and mark
             var byFaction = new SCG.Dictionary<int, FactionGroups>();
             foreach ( GameEntity_Squad s in p.Squads() )
@@ -543,6 +634,7 @@ namespace LLMBridge
                 if ( s.GetIsCrippled() ) g.Crippled += count;
                 g.Ids.Add( s.PrimaryKeyID );
                 if ( g.First == null ) g.First = s;
+                g.Hull += s.GetCurrentHullPoints(); g.MaxHull += s.GetMaxHullPoints();
                 // capturable: owned by Natural Objects with a metal cost to claim (as the unit tooltip shows)
                 if ( f.Type == FactionType.NaturalObject && s.DataForMark.MetalCostToClaim > 0 )
                 {
@@ -551,7 +643,7 @@ namespace LLMBridge
                 }
             }
 
-            w.Key( "factions" ).BeginArray();
+            w.BeginArray();
             foreach ( var fg in byFaction.Values )
             {
                 bool isMine = fg.Faction == me;
@@ -598,6 +690,8 @@ namespace LLMBridge
                         ? ( t.IsFleetLeader || t.IsCommandStation )
                         : ( g.Claimable || ( ( !t.IsMobile || t.IsFleetLeader ) && g.Ids.Count <= 5 ) ||
                             ( hint != null && hint != "never" && g.Ids.Count <= 20 ) );
+                    if ( wantIds && g.MaxHull > 0 && g.Hull < g.MaxHull )
+                        w.Prop( "hp", (int)Math.Ceiling( 100.0 * g.Hull / g.MaxHull ) ); // percent, only when damaged
                     if ( wantIds )
                     {
                         w.Key( "ids" ).BeginArray();
@@ -612,10 +706,6 @@ namespace LLMBridge
                 w.EndObject();
             }
             w.EndArray();
-            // claiming is automatic (a metal flow) once nothing blocks it
-            if ( anyClaimable ) w.Prop( "claiming", claimBlocker ?? "automatic" );
-
-            w.EndObject();
         }
 
         /// <summary>
@@ -642,7 +732,7 @@ namespace LLMBridge
             {
                 GameEntityTypeData t = mem.TypeData;
                 if ( t == null ) continue;
-                int present = mem.GetCountPresent( true, ExtraFromStacks.IncludePrecalc );
+                int present = mem.GetCountPresent( true, ExtraFromStacks.Recalculate );
                 if ( mem.EffectiveSquadCap <= 0 && present <= 0 ) continue; // same as the sidebar
                 w.BeginObject();
                 TypeProps( w, t );

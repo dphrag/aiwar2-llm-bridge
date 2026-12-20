@@ -16,7 +16,7 @@ namespace LLMBridge
     /// </summary>
     public sealed class BridgeBehaviour : MonoBehaviour
     {
-        public const string ModVersion = "0.6.2";
+        public const string ModVersion = "0.7.0";
         private const int MaxRequestsPerFrame = 8;
 
         public static BridgeBehaviour Instance;
@@ -27,7 +27,7 @@ namespace LLMBridge
         private float nextSnapshot;
         private volatile bool snapshotWriteInFlight;
         private bool focusFilterFailed;
-        private bool cameraFailed;
+        private bool cameraFailed, intelFailed;
 
         private static readonly SCG.HashSet<string> offThreadSources = new SCG.HashSet<string>();
 
@@ -108,6 +108,10 @@ namespace LLMBridge
                 try { MessageTextWithoutFocusNotice.Install(); }
                 catch ( Exception e ) { if ( !focusFilterFailed ) { focusFilterFailed = true; Log( "focus notice filter failed: " + e ); } }
             }
+
+            // cheap (only planets that just left sight do any work), and must run before requests read intel
+            try { StateExporter.IntelTick(); }
+            catch ( Exception e ) { if ( !intelFailed ) { intelFailed = true; Log( "intel freeze failed: " + e ); } }
 
             if ( server != null )
             {

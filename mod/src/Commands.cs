@@ -78,10 +78,16 @@ namespace LLMBridge
 
         private static bool advanceRunning;
 
+        /// <summary>Hackers running a hack Claude started (advance reports only those ending).</summary>
+        private static readonly SCG.HashSet<int> ClaudeHackers = new SCG.HashSet<int>();
+        /// <summary>Planet -> last game second it was contested; "enemies at" fires again only after this many quiet seconds.</summary>
+        private static readonly SCG.Dictionary<int, int> ContestedAt = new SCG.Dictionary<int, int>();
+        private const int ContestedQuietSeconds = 30;
+
         /// <summary>Cheap per-second facts advance watches to wake early (no JSON).</summary>
         private sealed class Watch
         {
-            public readonly SCG.Dictionary<int, int> FleetDest = new SCG.Dictionary<int, int>();   // fleet -> destination planet, -1 = none
+            public readonly SCG.Dictionary<int, int> FleetDest = new SCG.Dictionary<int, int>();   // fleet -> where its ships are heading, -1 = none moving
             public readonly SCG.Dictionary<int, string> Hacks = new SCG.Dictionary<int, string>(); // hacker -> hack
             public readonly SCG.Dictionary<int, int> Owner = new SCG.Dictionary<int, int>();       // explored planet -> controlling faction
             public readonly SCG.HashSet<int> Contested = new SCG.HashSet<int>();                    // planets with my units and hostile threat
@@ -96,9 +102,19 @@ namespace LLMBridge
                     if ( !StateExporter.IsListedFleet( fleet ) ) continue;
                     GameEntity_Squad c = fleet.Centerpiece.GetSquad();
                     if ( c == null ) continue;
-                    Planet d = c.GetDestinationPlanet();
-                    x.FleetDest[fleet.FleetID] = d != null && d != c.Planet ? d.Index : -1;
-                    if ( c.ActiveHack != null ) x.Hacks[c.PrimaryKeyID] = c.ActiveHack.InternalName;
+                    // a fleet has arrived when all its ships have, not just the flagship
+                    int dest = -1;
+                    Planet fd = c.GetDestinationPlanet();
+                    if ( fd != null && fd != c.Planet ) dest = fd.Index;
+                    else
+                        foreach ( GameEntity_Squad sq in MovableShips( fleet, me ) )
+                        {
+                            Planet d = sq.GetDestinationPlanet();
+                            if ( d != null && d != sq.Planet ) { dest = d.Index; break; }
+                        }
+                    x.FleetDest[fleet.FleetID] = dest;
+                    // only hacks Claude started; the game runs some on its own (e.g. the home station's exploration hack)
+                    if ( c.ActiveHack != null && ClaudeHackers.Contains( c.PrimaryKeyID ) ) x.Hacks[c.PrimaryKeyID] = c.ActiveHack.InternalName;
                 }
                 foreach ( Planet p in World_AIW2.Instance.Planets( false ) )
                 {
@@ -108,7 +124,8 @@ namespace LLMBridge
                     Window_InGameHoverPlanetInfo.GetPlanetFactionalData( p,
                         out int threat, out int guard, out int myTotal, out int _, out int _, out int _,
                         out Faction _, out Faction _, out Faction _, minimalFog );
-                    if ( myTotal > 0 && ( threat > 0 || guard > 0 ) ) x.Contested.Add( p.Index );
+                    // mobile threat of at least 1 strength where you have units (stations and guard posts don't count)
+                    if ( myTotal > 0 && threat >= 1000 ) x.Contested.Add( p.Index );
                 }
                 foreach ( PlannedWave wave in WaveUtils.KnownWavesAgainstHumanWorlds )
                     x.Waves.Add( wave.SendingFactionIndex + ":" + wave.targetPlanetIdx + ":" + wave.gameTimeInSecondsForLaunchWave );
@@ -132,14 +149,20 @@ namespace LLMBridge
                     }
                 }
                 foreach ( var kv in a.Hacks )
-                    if ( !b.Hacks.TryGetValue( kv.Key, out string h ) || h != kv.Value ) ev.Add( "hack ended: " + kv.Value );
+                    if ( !b.Hacks.TryGetValue( kv.Key, out string h ) || h != kv.Value ) { ev.Add( "hack ended: " + kv.Value ); ClaudeHackers.Remove( kv.Key ); }
                 foreach ( var kv in b.Owner )
                     if ( a.Owner.TryGetValue( kv.Key, out int was ) && was != kv.Value )
                         ev.Add( "owner changed: " + world.GetPlanetByIndex( (short)kv.Key ).Name );
                     else if ( !a.Owner.ContainsKey( kv.Key ) )
                         ev.Add( "explored: " + world.GetPlanetByIndex( (short)kv.Key ).Name );
+                int gs = world.GameSecond;
                 foreach ( int i in b.Contested )
-                    if ( !a.Contested.Contains( i ) ) ev.Add( "enemies at " + world.GetPlanetByIndex( (short)i ).Name );
+                {
+                    // once per fight: only again after the planet has been clear for a while
+                    bool seenRecently = ContestedAt.TryGetValue( i, out int lastGs ) && gs - lastGs <= ContestedQuietSeconds;
+                    ContestedAt[i] = gs;
+                    if ( !a.Contested.Contains( i ) && !seenRecently ) ev.Add( "enemies at " + world.GetPlanetByIndex( (short)i ).Name );
+                }
                 foreach ( string w in b.Waves )
                     if ( !a.Waves.Contains( w ) ) ev.Add( "new wave warning" );
                 return ev;
@@ -331,7 +354,7 @@ namespace LLMBridge
                         .Prop( "fleet", fleetId )
                         .Prop( "to", target.Index ).Prop( "to_name", target.Name )
                         .Prop( "ships", movers )
-                        .Prop( "stopped", stopIds.Count )
+                        .Prop( "stopped_at_target", stopIds.Count ) // already at the target but heading elsewhere: they stay
                         .Prop( "hops", pathLength )
                         .Prop( "verified", !timedOut );
                     if ( noPath.Count > 0 ) { w.Key( "no_path_from" ).BeginArray(); foreach ( string n in noPath ) w.Value( n ); w.EndArray(); }
@@ -593,9 +616,10 @@ namespace LLMBridge
                         Type = mem.TypeData,
                         Mark = mem.EffectiveMark,
                         Metal = mem.GetMetalCostForPlanet( planet ),
-                        Built = mem.GetCountPresent( true, ExtraFromStacks.IncludePrecalc ),
+                        // Recalculate: the precalculated stack counts only refresh while the game's sidebar shows this fleet
+                        Built = mem.GetCountPresent( true, ExtraFromStacks.Recalculate ),
                         Cap = mem.EffectiveSquadCap,
-                        Reason = mem.GetCanBuildAnother( false, -1, ExtraFromStacks.IncludePrecalc ),
+                        Reason = mem.GetCanBuildAnother( false, -1, ExtraFromStacks.Recalculate ),
                     } );
                 }
             }
@@ -643,9 +667,35 @@ namespace LLMBridge
             return b.Reason.ToString();
         }
 
+        /// <summary>No planet given: only what can still be built, on every planet with a builder of yours.</summary>
+        private static void WriteBuildablesEverywhere( JsonWriter w, Faction me )
+        {
+            w.BeginObject().Prop( "metal", me.StoredMetal.IntValue ).Key( "planets" ).BeginArray();
+            foreach ( Planet p in World_AIW2.Instance.Planets( false ) )
+            {
+                PlanetFaction pf = p.GetPlanetFactionForFaction( me );
+                if ( pf == null || pf.DataByStance[FactionStance.Self].TotalStrength <= 0 ) continue;
+                var ok = ListBuildables( p, me ).FindAll( b => ReasonText( b ) == null );
+                if ( ok.Count == 0 ) continue;
+                w.BeginObject().Prop( "planet", p.Index ).Prop( "planet_name", p.Name ).Key( "items" ).BeginArray();
+                foreach ( Buildable b in ok )
+                {
+                    w.BeginObject();
+                    StateExporter.TypeProps( w, b.Type );
+                    w.Prop( "metal_each", b.Metal );
+                    if ( b.IsCommandStation ) w.Prop( "kind", "command_station" );
+                    else w.Prop( "fleet", b.Mem.Fleet.FleetID ).Prop( "built", b.Built ).Prop( "cap", b.Cap );
+                    w.EndObject();
+                }
+                w.EndArray().EndObject();
+            }
+            w.EndArray().EndObject();
+        }
+
         public static void WriteBuildables( JsonWriter w, JsonArgs a )
         {
             Faction me = Me;
+            if ( !a.Has( "planet" ) ) { WriteBuildablesEverywhere( w, me ); return; }
             Planet planet = StateExporter.FindPlanet( a );
             var list = ListBuildables( planet, me );
             w.BeginObject()
@@ -737,9 +787,18 @@ namespace LLMBridge
             CameraDirector.Request( planet, ShotKind.Order, "building " + Name( mem.TypeData ) + " at " + planet.Name );
             BridgeBehaviour.Log( "cmd build " + mem.TypeData.InternalName + " at " + planet.Name + " [" + planet.Index + "] fleet " + mem.Fleet.FleetID + " (" + before + "/" + cap + ")" );
             GameChat.Say( "building " + Name( mem.TypeData ) + " at " + planet.Name + " (" + before + " of " + cap + " now)", planet );
+            // The game places them over several frames: answer once the count stops rising (or hits the cap).
+            int lastCount = before; float lastChange = UnityEngine.Time.unscaledTime;
             return new Deferred
             {
-                Done = () => mem.GetCountPresent( true, ExtraFromStacks.Recalculate ) > before,
+                TimeoutSeconds = 8f,
+                Done = () =>
+                {
+                    int n = mem.GetCountPresent( true, ExtraFromStacks.Recalculate );
+                    float t = UnityEngine.Time.unscaledTime;
+                    if ( n != lastCount ) { lastCount = n; lastChange = t; }
+                    return n >= cap || ( n > before && t - lastChange > 1f );
+                },
                 Write = ( w, timedOut ) =>
                 {
                     int now = mem.GetCountPresent( true, ExtraFromStacks.Recalculate );
@@ -748,10 +807,11 @@ namespace LLMBridge
                         .Prop( "planet", planet.Index ).Prop( "fleet", mem.Fleet.FleetID )
                         .Prop( "before", before ).Prop( "now", now ).Prop( "cap", cap )
                         .Prop( "metal_each", pick.Metal )
-                        .Prop( "verified", !timedOut );
-                    w.Prop( "note", timedOut
-                        ? "queued, but no new units appeared within 3 s (the game may have found no room to place them)"
-                        : "placed as self-building units; they finish as metal flows in" );
+                        .Prop( "verified", now > before );
+                    w.Prop( "note", now <= before
+                        ? "queued, but no new units appeared within 8 s (the game may have found no room to place them)"
+                        : now < cap ? "placed " + ( now - before ) + "; the game stopped short of the cap (no room, energy or metal flow?). They finish as metal flows in"
+                        : "placed up to the cap as self-building units; they finish as metal flows in" );
                     w.EndObject();
                 },
             };
@@ -782,7 +842,7 @@ namespace LLMBridge
                         .Prop( "planet", planet.Index ).Prop( "metal", pick.Metal )
                         .Prop( "verified", !timedOut );
                     if ( cs != null ) w.Prop( "id", cs.PrimaryKeyID );
-                    if ( timedOut ) w.Prop( "note", "queued, but no command station appeared within 3 s" );
+                    if ( timedOut ) w.Prop( "note", "queued; the game places it when it finds a spot, which has taken 20-60 game seconds, then it builds as metal flows in. Check get_planet_detail later instead of ordering it again" );
                     w.EndObject();
                 },
             };
@@ -803,7 +863,7 @@ namespace LLMBridge
         private static bool IsShipLineChoice( HackingType t ) => t.ChooseASpecificShipLineToGrant;
 
         private static bool Unsupported( HackingType t ) =>
-            !IsShipLineChoice( t ) && !IsTargetMenu( t ) &&
+            !IsShipLineChoice( t ) && !IsTargetMenu( t ) && !HackMenus.IsMenu( t ) &&
             ( t.ChooseASpecificShipLineToIncreaseCount || t.ChooseASpecificPlanetToTarget || t.ChooseASpecificNecropolisToTarget ||
               t.ChooseASpecificApkalluStructureToTarget || t.Implementation.GetDoesHackRequireASinglularChoiceFromASubmenu() );
 
@@ -873,7 +933,12 @@ namespace LLMBridge
             Planet at = At( h, planet );
             string reason = string.Empty;
             if ( !HackingUtils.CalculateCanDoThisHack( ref reason, h.Target, at, h.Type ) )
-                return string.IsNullOrEmpty( reason ) ? "not possible right now" : StateExporter.Clean( reason );
+            {
+                if ( string.IsNullOrEmpty( reason ) ) return "not possible right now";
+                reason = StateExporter.Clean( reason );
+                if ( reason.StartsWith( "No valid hackers", StringComparison.OrdinalIgnoreCase ) ) reason += " " + HackerHint( h.Type );
+                return reason;
+            }
             if ( IsTargetMenu( h.Type ) )
             {
                 var impl = (HackingImplementation_WithTargetMenu)h.Type.Implementation;
@@ -881,6 +946,16 @@ namespace LLMBridge
                     return string.IsNullOrEmpty( r ) ? "not possible for this target" : StateExporter.Clean( r );
             }
             return null;
+        }
+
+        /// <summary>Which of your units can do this hack (the tiers HackingUtils.GetPreferredHacker tries).</summary>
+        private static string HackerHint( HackingType t )
+        {
+            if ( t.HackerMustBeBattlestation ) return "(needs one of your battlestations or citadels at this planet)";
+            string who = "a mobile fleet flagship";
+            if ( t.HackerCanBeBattlestation ) who += ", battlestation";
+            if ( t.HackerCanBeSupportFleet ) who += " or support fleet flagship";
+            return "(needs " + who + " of yours at this planet" + ( t.LocalHackerRequired ? "" : "; without one, your home command station can do it from anywhere" ) + ")";
         }
 
         /// <summary>Why this hacker can't do this hack with this choice, or null (Window_HackChoicesSidebarPopout.GetCanHackForThisLine).</summary>
@@ -947,6 +1022,8 @@ namespace LLMBridge
             w.BeginObject()
                 .Prop( "planet", planet.Index ).Prop( "planet_name", planet.Name )
                 .Prop( "hacking_points", me.StoredHacking.IntValue );
+            int committed = HackingUtils.CalculateActiveHackingCosts( me ).IntValue;
+            if ( committed > 0 ) w.Prop( "hacking_committed", committed ); // running hacks pay when they finish
 
             // Hackers can work remotely (the home command station hacks a neighbour), so look at
             // every flagship / station of mine and keep the hacks aimed at this planet.
@@ -990,6 +1067,20 @@ namespace LLMBridge
                 {
                     w.Prop( "needs_choice", true );
                     WriteShipLineChoices( w, h, planet, hacker, me, why == null );
+                }
+                else if ( HackMenus.IsMenu( h.Type ) )
+                {
+                    w.Prop( "needs_choice", true );
+                    if ( !string.IsNullOrEmpty( h.Type.ChoiceText ) ) w.Prop( "choice_text", StateExporter.Clean( h.Type.ChoiceText ) );
+                    w.Key( "choices" ).BeginArray();
+                    foreach ( MenuChoice c in HackMenus.Choices( h.Type, h.Target, At( h, planet ) ) )
+                    {
+                        w.BeginObject().Prop( "choice", c.Name );
+                        if ( !string.IsNullOrEmpty( c.Info ) ) w.Prop( "info", c.Info );
+                        if ( !c.Can ) w.Prop( "can", false ).Prop( "reason", string.IsNullOrEmpty( c.Reason ) ? "not possible" : c.Reason );
+                        w.EndObject();
+                    }
+                    w.EndArray();
                 }
                 w.Prop( "can_hack", why == null );
                 if ( why != null ) w.Prop( "reason", why );
@@ -1064,6 +1155,8 @@ namespace LLMBridge
                 if ( choice == null )
                     throw new BridgeError( "bad_argument", "no choice '" + wantChoice + "'; one of: " + string.Join( ", ", names ) );
             }
+            else if ( HackMenus.IsMenu( opt.Type ) )
+                return MenuHack( a, opt, planet );
             else if ( a.Has( "choice" ) )
                 throw new BridgeError( "bad_argument", "this hack takes no 'choice'" );
 
@@ -1082,6 +1175,7 @@ namespace LLMBridge
             Queue( cmd );
 
             int hackerId = hacker.PrimaryKeyID;
+            ClaudeHackers.Add( hackerId );
             string hackerName = Name( hacker.TypeData );
             CameraDirector.Request( at, ShotKind.Order, "hacking at " + at.Name );
             BridgeBehaviour.Log( "cmd hack " + opt.Type.InternalName + " at " + at.Name + " [" + at.Index + "] target " +
@@ -1105,6 +1199,45 @@ namespace LLMBridge
                     WriteHackCost( w, opt, planet );
                     w.Prop( "verified", !timedOut );
                     if ( timedOut ) w.Prop( "note", "queued, but the hack hadn't started within 3 s" );
+                    w.EndObject();
+                },
+            };
+        }
+
+        /// <summary>A submenu hack: the menu's own DoHack starts it, with the hacker the game picks.</summary>
+        private static Deferred MenuHack( JsonArgs a, HackOption opt, Planet planet )
+        {
+            Planet at = At( opt, planet );
+            var choices = HackMenus.Choices( opt.Type, opt.Target, at );
+            string names = string.Join( ", ", choices.ConvertAll( c => c.Name ) );
+            string want = a.Str( "choice" );
+            if ( string.IsNullOrEmpty( want ) ) throw new BridgeError( "missing_argument", "this hack needs 'choice', one of: " + names );
+            MenuChoice pick = HackMenus.Find( choices, want );
+            if ( pick == null ) throw new BridgeError( "bad_argument", "no choice '" + want + "'; one of: " + names );
+            if ( !pick.Can ) throw new BridgeError( "cannot_hack", pick.Name + ": " + ( pick.Reason ?? "not possible" ) );
+            if ( a.Has( "hacker" ) ) throw new BridgeError( "bad_argument", "this hack uses the hacker the game picks; leave out 'hacker'" );
+            GameEntity_Squad hacker = DefaultHacker( opt, planet );
+            if ( hacker == null ) throw new BridgeError( "cannot_hack", "no hacker available at " + at.Name + " " + HackerHint( opt.Type ) );
+
+            HackMenus.Do( opt.Type, opt.Target, at, pick.Index );
+
+            int hackerId = hacker.PrimaryKeyID;
+            ClaudeHackers.Add( hackerId );
+            string hackName = StateExporter.Clean( opt.Type.GetDisplayName() );
+            CameraDirector.Request( at, ShotKind.Order, "hacking at " + at.Name );
+            BridgeBehaviour.Log( "cmd hack " + opt.Type.InternalName + " at " + at.Name + " [" + at.Index + "] choice " + pick.Name + " (menu)" );
+            GameChat.Say( "hacking " + hackName + " at " + at.Name + ": " + pick.Name, at );
+            return new Deferred
+            {
+                Done = () => World_AIW2.Instance.GetEntityByID_Squad( hackerId )?.ActiveHack == opt.Type,
+                Write = ( w, timedOut ) =>
+                {
+                    w.BeginObject().Prop( "hack_id", opt.Type.InternalName ).Prop( "hack", hackName )
+                        .Prop( "planet", at.Index ).Prop( "choice", pick.Name ).Prop( "hacker_id", hackerId ).Prop( "hacker", Name( hacker.TypeData ) );
+                    if ( opt.Target != null ) w.Prop( "target_id", opt.Target.PrimaryKeyID ).Prop( "target", Name( opt.Target.TypeData ) );
+                    WriteHackCost( w, opt, planet );
+                    w.Prop( "verified", !timedOut );
+                    if ( timedOut ) w.Prop( "note", "the game didn't start the hack within 3 s (a popup open in the game blocks it)" );
                     w.EndObject();
                 },
             };
