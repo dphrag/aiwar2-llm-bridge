@@ -172,6 +172,7 @@ namespace LLMBridge
             if ( wasPaused ) Queue( Create( BaseGameCommand.Code.UnpauseOnly ) );
             advanceRunning = true;
             BridgeBehaviour.Log( "cmd advance " + seconds + "s from game second " + from + ( wake ? "" : " (no wake)" ) );
+            GameChat.Say( "letting " + seconds + " s pass" + ( wake ? " (or until something happens)" : "" ) );
 
             bool sawRunning = !wasPaused, pauseQueued = false, interrupted = false, woke = false;
             int lastChecked = from;
@@ -211,6 +212,8 @@ namespace LLMBridge
                         .Prop( "to", world.GameSecond )
                         .Prop( "paused", World.Instance.IsPaused );
                     if ( woke ) w.Prop( "woke_early", true );
+                    if ( woke && events.Count > 0 )
+                        GameChat.Say( "paused: " + string.Join( "; ", events.GetRange( 0, Math.Min( 3, events.Count ) ) ) + ( events.Count > 3 ? " …" : "" ) );
                     if ( events.Count > 0 ) { w.Key( "events" ).BeginArray(); foreach ( string e in events ) w.Value( e ); w.EndArray(); }
                     w.Key( "changes" ); StateExporter.WriteChanges( w, before, StateExporter.Pieces() );
                     if ( interrupted ) w.Prop( "note", "paused by someone else before the time was up" );
@@ -314,6 +317,8 @@ namespace LLMBridge
             CameraDirector.Follow( fleet, ShotKind.Order, StateExporter.Clean( fleet.GetName() ) + " heading to " + target.Name, pathLength );
             BridgeBehaviour.Log( "cmd move_fleet " + fleet.FleetID + " (" + StateExporter.Clean( fleet.GetName() ) + ") -> " + target.Name + " [" + target.Index + "], " + movers + " ships, " + pathLength + " hops" +
                                  ( stopIds.Count > 0 ? ", " + stopIds.Count + " stopped" : "" ) );
+            GameChat.Say( "sending " + StateExporter.Clean( fleet.GetName() ) + " to " + target.Name +
+                ( movers > 0 ? " (" + GameChat.Plural( movers, "ship" ) + ", " + GameChat.Plural( pathLength, "hop" ) + ")" : "" ), target );
 
             int fleetId = fleet.FleetID;
             Func<GameEntity_Squad> flagship = () => World_AIW2.Instance.GetFleetByID( fleetId )?.Centerpiece.GetSquad();
@@ -375,6 +380,7 @@ namespace LLMBridge
             GameEntity_Squad stoppedAt = fleet.Centerpiece.GetSquad();
             if ( stoppedAt != null ) CameraDirector.Request( stoppedAt.Planet, ShotKind.Order, StateExporter.Clean( fleet.GetName() ) + " stopping" );
             BridgeBehaviour.Log( "cmd stop_fleet " + fleet.FleetID + " (" + StateExporter.Clean( fleet.GetName() ) + "), " + ids.Count + " ships" );
+            GameChat.Say( "stopping " + StateExporter.Clean( fleet.GetName() ), stoppedAt?.Planet );
             int fleetId = fleet.FleetID;
             Func<GameEntity_Squad> flagship = () => World_AIW2.Instance.GetFleetByID( fleetId )?.Centerpiece.GetSquad();
             return new Deferred
@@ -430,6 +436,10 @@ namespace LLMBridge
                 Queue( cmd );
             }
             BridgeBehaviour.Log( "cmd set_planet_flag " + FlagName( flag ) + "=" + on + " at " + planet.Name + " [" + planet.Index + "]" + ( already ? " (already)" : "" ) );
+            if ( !already )
+                GameChat.Say( ( flag == PlanetFactionBooleanFlag.TryToCapture
+                    ? ( on ? "will capture " : "won't capture " )
+                    : ( on ? "avoiding " : "no longer avoiding " ) ) + planet.Name, planet );
             return new Deferred
             {
                 Done = () => pf.GetPlanetFactionBooleanFlag( flag ) == on,
@@ -498,6 +508,7 @@ namespace LLMBridge
             CameraDirector.Request( planet, ShotKind.Order, StateExporter.Clean( fleet.GetName() ) + " attacking " + tname );
             BridgeBehaviour.Log( "cmd attack " + fleet.FleetID + " (" + StateExporter.Clean( fleet.GetName() ) + ") -> " + targetId + " " + tname +
                                  " at " + planet.Name + " [" + planet.Index + "], " + ids.Count + " ships, " + here + " already there" );
+            GameChat.Say( StateExporter.Clean( fleet.GetName() ) + " attacking " + tname + " at " + planet.Name, planet );
 
             GameEntityTypeData ttype = target.TypeData;
             Func<int> ordered = () =>
@@ -725,6 +736,7 @@ namespace LLMBridge
             int before = pick.Built, cap = pick.Cap;
             CameraDirector.Request( planet, ShotKind.Order, "building " + Name( mem.TypeData ) + " at " + planet.Name );
             BridgeBehaviour.Log( "cmd build " + mem.TypeData.InternalName + " at " + planet.Name + " [" + planet.Index + "] fleet " + mem.Fleet.FleetID + " (" + before + "/" + cap + ")" );
+            GameChat.Say( "building " + Name( mem.TypeData ) + " at " + planet.Name + " (" + before + " of " + cap + " now)", planet );
             return new Deferred
             {
                 Done = () => mem.GetCountPresent( true, ExtraFromStacks.Recalculate ) > before,
@@ -758,6 +770,7 @@ namespace LLMBridge
             Queue( cmd );
             CameraDirector.Request( planet, ShotKind.Order, "placing a command station at " + planet.Name );
             BridgeBehaviour.Log( "cmd build command station " + pick.Type.InternalName + " at " + planet.Name + " [" + planet.Index + "]" );
+            GameChat.Say( "placing a " + Name( pick.Type ) + " at " + planet.Name, planet );
             return new Deferred
             {
                 Done = () => planet.GetCommandStationOrNull() != null,
@@ -1074,6 +1087,9 @@ namespace LLMBridge
             BridgeBehaviour.Log( "cmd hack " + opt.Type.InternalName + " at " + at.Name + " [" + at.Index + "] target " +
                                  ( opt.Target != null ? opt.Target.PrimaryKeyID + " " + Name( opt.Target.TypeData ) : "planet" ) +
                                  ( choice != null ? " choice " + choice : "" ) + " by " + hackerId + " " + hackerName );
+            GameChat.Say( "hacking " + StateExporter.Clean( opt.Type.GetDisplayName() ) +
+                ( opt.Target != null ? " on " + Name( opt.Target.TypeData ) : "" ) + " at " + at.Name +
+                ( choiceName != null ? " for " + choiceName : "" ), at );
             return new Deferred
             {
                 Done = () => World_AIW2.Instance.GetEntityByID_Squad( hackerId )?.ActiveHack == opt.Type,

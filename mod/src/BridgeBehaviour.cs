@@ -16,7 +16,7 @@ namespace LLMBridge
     /// </summary>
     public sealed class BridgeBehaviour : MonoBehaviour
     {
-        public const string ModVersion = "0.6.1";
+        public const string ModVersion = "0.6.2";
         private const int MaxRequestsPerFrame = 8;
 
         public static BridgeBehaviour Instance;
@@ -271,7 +271,11 @@ namespace LLMBridge
         {
             string code = e is BridgeError be ? be.Code : "internal_error";
             if ( !( e is BridgeError ) ) Log( "error handling '" + op + "': " + e );
-            else if ( op != null && IsCommand( op ) ) Log( "rejected " + op + ": " + code + ": " + e.Message );
+            else if ( op != null && IsCommand( op ) )
+            {
+                Log( "rejected " + op + ": " + code + ": " + e.Message );
+                try { GameChat.Say( "<color=#c74639>" + op.Replace( '_', ' ' ) + " refused</color>: " + e.Message ); } catch { }
+            }
             var w = new JsonWriter( 512 );
             w.BeginObject();
             WriteId( w, id );
@@ -458,6 +462,7 @@ namespace LLMBridge
         public static int CameraZoom = 2400;
         public static int CameraOverviewSeconds = 90;
         public static bool CameraGalaxyFollow = true;
+        public static bool ShowOrdersInChat = true;
 
         public static void Reload()
         {
@@ -477,6 +482,7 @@ namespace LLMBridge
                 CameraZoom = Math.Max( 0, Math.Min( 3400, s.GetIntBySetting( "LLMBridge_CameraZoom" ) ) );
                 CameraOverviewSeconds = Math.Max( 0, s.GetIntBySetting( "LLMBridge_CameraOverviewSeconds" ) );
                 CameraGalaxyFollow = s.GetBoolBySetting( "LLMBridge_CameraGalaxyFollow" );
+                ShowOrdersInChat = s.GetBoolBySetting( "LLMBridge_ShowOrdersInChat" );
             }
             catch { /* settings table not ready yet: keep defaults */ }
         }

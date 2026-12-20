@@ -33,4 +33,7 @@
   <setting name="LLMBridge_CameraGalaxyFollow" category="Game" subcategory="LLMBridge" display_name="Follow Long Trips On The Galaxy Map"
       description="A fleet Claude sends two or more hops away is followed on the galaxy map, then shown at its destination when it arrives."
       type="BoolToggle" default="true" />
+  <setting name="LLMBridge_ShowOrdersInChat" category="Game" subcategory="LLMBridge" display_name="Show Claude's Orders In The Message Log"
+      description="Every order Claude gives (and every one the game refuses) appears in the message log, bottom left. Click one to jump to its planet."
+      type="BoolToggle" default="true" />
 </root>

@@ -79,6 +79,14 @@ at most every 90 s ("Galaxy Overview Every (s)", 0 = never); any planet shot clo
 The auto-director only considers planets you can see right now. If you switch planets or open or
 close the galaxy map yourself, it backs off. Camera moves are logged in `bridge.log`.
 
+### Claude's orders in the message log
+
+Every order Claude gives appears in the game's message log (bottom left, and the log window) as
+"Claude: sending Classic Fleet to Bal (33 ships, 1 hop)", "Claude: hacking Sabotage on Warp Gate at Bal",
+and so on. So do orders the game refused, with the reason, and why an `advance` stopped early.
+Click a line to jump to its planet. Tech unlocks already show as the game's own "Unlocked …" line.
+Setting: "Show Claude's Orders In The Message Log".
+
 ## Connecting Claude (MCP server)
 
 The MCP server runs where Claude Code runs and talks to the mod over
