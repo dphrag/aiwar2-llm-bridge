@@ -78,7 +78,79 @@ namespace LLMBridge
 
         private static bool advanceRunning;
 
-        /// <summary>Unpause, let the game run for N game seconds, pause again.</summary>
+        /// <summary>Cheap per-second facts advance watches to wake early (no JSON).</summary>
+        private sealed class Watch
+        {
+            public readonly SCG.Dictionary<int, int> FleetDest = new SCG.Dictionary<int, int>();   // fleet -> destination planet, -1 = none
+            public readonly SCG.Dictionary<int, string> Hacks = new SCG.Dictionary<int, string>(); // hacker -> hack
+            public readonly SCG.Dictionary<int, int> Owner = new SCG.Dictionary<int, int>();       // explored planet -> controlling faction
+            public readonly SCG.HashSet<int> Contested = new SCG.HashSet<int>();                    // planets with my units and hostile threat
+            public readonly SCG.HashSet<string> Waves = new SCG.HashSet<string>();
+
+            public static Watch Take( Faction me )
+            {
+                var x = new Watch();
+                bool minimalFog = AIWar2GalaxySettingQuickAccess.GalaxyMinimalFogOfWar;
+                foreach ( Fleet fleet in World_AIW2.Instance.Fleets( me, FleetStatus.CenterpieceMustLive ) )
+                {
+                    if ( !StateExporter.IsListedFleet( fleet ) ) continue;
+                    GameEntity_Squad c = fleet.Centerpiece.GetSquad();
+                    if ( c == null ) continue;
+                    Planet d = c.GetDestinationPlanet();
+                    x.FleetDest[fleet.FleetID] = d != null && d != c.Planet ? d.Index : -1;
+                    if ( c.ActiveHack != null ) x.Hacks[c.PrimaryKeyID] = c.ActiveHack.InternalName;
+                }
+                foreach ( Planet p in World_AIW2.Instance.Planets( false ) )
+                {
+                    if ( !StateExporter.Explored( p ) ) continue;
+                    x.Owner[p.Index] = p.GetControllingFaction()?.FactionIndex ?? -1;
+                    // the same fog-respecting numbers get_state shows
+                    Window_InGameHoverPlanetInfo.GetPlanetFactionalData( p,
+                        out int threat, out int guard, out int myTotal, out int _, out int _, out int _,
+                        out Faction _, out Faction _, out Faction _, minimalFog );
+                    if ( myTotal > 0 && ( threat > 0 || guard > 0 ) ) x.Contested.Add( p.Index );
+                }
+                foreach ( PlannedWave wave in WaveUtils.KnownWavesAgainstHumanWorlds )
+                    x.Waves.Add( wave.SendingFactionIndex + ":" + wave.targetPlanetIdx + ":" + wave.gameTimeInSecondsForLaunchWave );
+                return x;
+            }
+
+            /// <summary>What happened between two takes, as short readable events.</summary>
+            public static SCG.List<string> Events( Watch a, Watch b )
+            {
+                var ev = new SCG.List<string>();
+                World_AIW2 world = World_AIW2.Instance;
+                foreach ( var kv in a.FleetDest )
+                {
+                    Fleet f = world.GetFleetByID( kv.Key );
+                    string name = f != null ? StateExporter.Clean( f.GetName() ) : "fleet " + kv.Key;
+                    if ( !b.FleetDest.TryGetValue( kv.Key, out int now ) ) { ev.Add( "fleet lost: " + name ); continue; }
+                    if ( kv.Value >= 0 && now < 0 )
+                    {
+                        Planet at = f?.Centerpiece.GetSquad()?.Planet;
+                        ev.Add( ( at != null && at.Index == kv.Value ? "fleet arrived: " : "fleet stopped: " ) + name + ( at != null ? " at " + at.Name : "" ) );
+                    }
+                }
+                foreach ( var kv in a.Hacks )
+                    if ( !b.Hacks.TryGetValue( kv.Key, out string h ) || h != kv.Value ) ev.Add( "hack ended: " + kv.Value );
+                foreach ( var kv in b.Owner )
+                    if ( a.Owner.TryGetValue( kv.Key, out int was ) && was != kv.Value )
+                        ev.Add( "owner changed: " + world.GetPlanetByIndex( (short)kv.Key ).Name );
+                    else if ( !a.Owner.ContainsKey( kv.Key ) )
+                        ev.Add( "explored: " + world.GetPlanetByIndex( (short)kv.Key ).Name );
+                foreach ( int i in b.Contested )
+                    if ( !a.Contested.Contains( i ) ) ev.Add( "enemies at " + world.GetPlanetByIndex( (short)i ).Name );
+                foreach ( string w in b.Waves )
+                    if ( !a.Waves.Contains( w ) ) ev.Add( "new wave warning" );
+                return ev;
+            }
+        }
+
+        /// <summary>
+        /// Unpause, let the game run for N game seconds, pause again. With wake (default) it stops early,
+        /// at the end of the game second something happened. Replies with the events and what changed
+        /// in the overview (get_state's pieces), so no follow-up read is needed for those.
+        /// </summary>
         public static Deferred Advance( JsonArgs a )
         {
             RequireLive();
@@ -87,16 +159,22 @@ namespace LLMBridge
                 throw new BridgeError( "bad_argument", "'seconds' must be 1-600" );
             if ( advanceRunning )
                 throw new BridgeError( "busy", "an advance is already running" );
+            bool wake = a.Bool( "wake", true );
 
             var world = World_AIW2.Instance;
+            Faction me = Me;
             int from = world.GameSecond;
             int target = from + seconds;
             bool wasPaused = World.Instance.IsPaused;
+            var before = StateExporter.Pieces();
+            Watch start = Watch.Take( me ), last = start;
+            var events = new SCG.List<string>();
             if ( wasPaused ) Queue( Create( BaseGameCommand.Code.UnpauseOnly ) );
             advanceRunning = true;
-            BridgeBehaviour.Log( "cmd advance " + seconds + "s from game second " + from );
+            BridgeBehaviour.Log( "cmd advance " + seconds + "s from game second " + from + ( wake ? "" : " (no wake)" ) );
 
-            bool sawRunning = !wasPaused, pauseQueued = false, interrupted = false;
+            bool sawRunning = !wasPaused, pauseQueued = false, interrupted = false, woke = false;
+            int lastChecked = from;
             return new Deferred
             {
                 // Game speed can be slow and sim steps can lag, so allow plenty of real time.
@@ -107,7 +185,16 @@ namespace LLMBridge
                     if ( !paused ) sawRunning = true;
                     if ( pauseQueued ) return paused;
                     if ( sawRunning && paused ) { interrupted = true; return true; } // someone else paused
-                    if ( world.GameSecond >= target )
+                    if ( world.GameSecond != lastChecked )
+                    {
+                        lastChecked = world.GameSecond;
+                        Watch now = Watch.Take( me );
+                        var ev = Watch.Events( last, now );
+                        last = now;
+                        events.AddRange( ev );
+                        if ( wake && ev.Count > 0 ) woke = true;
+                    }
+                    if ( woke || world.GameSecond >= target )
                     {
                         Queue( Create( BaseGameCommand.Code.PauseOnly ) );
                         pauseQueued = true;
@@ -123,6 +210,9 @@ namespace LLMBridge
                         .Prop( "from", from )
                         .Prop( "to", world.GameSecond )
                         .Prop( "paused", World.Instance.IsPaused );
+                    if ( woke ) w.Prop( "woke_early", true );
+                    if ( events.Count > 0 ) { w.Key( "events" ).BeginArray(); foreach ( string e in events ) w.Value( e ); w.EndArray(); }
+                    w.Key( "changes" ); StateExporter.WriteChanges( w, before, StateExporter.Pieces() );
                     if ( interrupted ) w.Prop( "note", "paused by someone else before the time was up" );
                     if ( timedOut ) w.Prop( "note", "timed out waiting for the game; a pause was requested" );
                     w.EndObject();
@@ -554,18 +644,27 @@ namespace LLMBridge
                 w.Prop( "note", StateExporter.Explored( planet )
                     ? "nothing to build here: build menus come from your command station, battlestations or a fleet flagship at the planet"
                     : "unexplored planet" );
+            // fleet names once, items refer to them by id
+            var fleets = new SCG.List<Fleet>();
+            foreach ( Buildable b in list )
+                if ( !b.IsCommandStation && !fleets.Contains( b.Mem.Fleet ) ) fleets.Add( b.Mem.Fleet );
+            if ( fleets.Count > 0 )
+            {
+                w.Key( "fleets" ).BeginObject();
+                foreach ( Fleet f in fleets ) w.Prop( f.FleetID.ToString(), StateExporter.Clean( f.GetName() ) );
+                w.EndObject();
+            }
             w.Key( "items" ).BeginArray();
             foreach ( Buildable b in list )
             {
-                w.BeginObject()
-                    .Prop( "type_id", b.Type.InternalName )
-                    .Prop( "type", Name( b.Type ) )
-                    .Prop( "mark", (int)b.Mark )
+                w.BeginObject();
+                StateExporter.TypeProps( w, b.Type );
+                w.Prop( "mark", (int)b.Mark )
                     .Prop( "metal_each", b.Metal );
                 if ( b.IsCommandStation ) w.Prop( "kind", "command_station" );
                 else
                 {
-                    w.Prop( "fleet", b.Mem.Fleet.FleetID ).Prop( "fleet_name", StateExporter.Clean( b.Mem.Fleet.GetName() ) )
+                    w.Prop( "fleet", b.Mem.Fleet.FleetID )
                      .Prop( "built", b.Built ).Prop( "cap", b.Cap );
                     if ( b.Mem.TypeData.IsTurret ) w.Prop( "turret", true );
                 }
@@ -796,7 +895,7 @@ namespace LLMBridge
         }
 
         /// <summary>The ship lines a grant hack offers, as the choice popout shows them (count and strength at your mark).</summary>
-        private static void WriteShipLineChoices( JsonWriter w, HackOption h, Planet planet, GameEntity_Squad hacker, Faction me )
+        private static void WriteShipLineChoices( JsonWriter w, HackOption h, Planet planet, GameEntity_Squad hacker, Faction me, bool hackPossible )
         {
             if ( !string.IsNullOrEmpty( h.Type.ChoiceText ) ) w.Prop( "choice_text", StateExporter.Clean( h.Type.ChoiceText ) );
             w.Key( "choices" ).BeginArray();
@@ -806,7 +905,8 @@ namespace LLMBridge
                     ShipLineEntry entry = h.Target.ShipGrantsList[j];
                     GameEntityTypeData td = entry?.TypeData;
                     if ( td == null ) continue;
-                    w.BeginObject().Prop( "choice", td.InternalName ).Prop( "name", Name( td ) );
+                    w.BeginObject();
+                    StateExporter.TypeProps( w, td, "name", "choice" );
                     GameEntityTypeData.MarkLevelStats stats = td.MarkStatsFor( me.GetGlobalMarkLevelForShipLine( td ) );
                     if ( stats != null && hacker != null )
                     {
@@ -815,9 +915,12 @@ namespace LLMBridge
                         w.Prop( "mark", (int)stats.MarkLevel.Ordinal ).Prop( "ships", cap )
                          .Prop( "strength", StateExporter.Str( cap * stats.StrengthPerSquad_CalculatedWithNullFleetMembership ) );
                     }
-                    string why = CanDoWith( h, planet, hacker, td.InternalName );
-                    w.Prop( "can", why == null );
-                    if ( why != null ) w.Prop( "reason", why );
+                    if ( hackPossible ) // otherwise every choice fails for the hack's own reason
+                    {
+                        string why = CanDoWith( h, planet, hacker, td.InternalName );
+                        w.Prop( "can", why == null );
+                        if ( why != null ) w.Prop( "reason", why );
+                    }
                     w.EndObject();
                 }
             w.EndArray();
@@ -856,9 +959,9 @@ namespace LLMBridge
             w.Key( "options" ).BeginArray();
             foreach ( HackOption h in list )
             {
-                w.BeginObject()
-                    .Prop( "hack_id", h.Type.InternalName )
-                    .Prop( "hack", StateExporter.Clean( h.Type.GetDisplayName() ) );
+                w.BeginObject().Prop( "hack_id", h.Type.InternalName );
+                string hname = StateExporter.Clean( h.Type.GetDisplayName() );
+                if ( !StateExporter.IdIsName( h.Type.InternalName, hname ) ) w.Prop( "hack", hname );
                 if ( h.Target != null )
                 {
                     w.Prop( "target_id", h.Target.PrimaryKeyID ).Prop( "target", Name( h.Target.TypeData ) );
@@ -873,7 +976,7 @@ namespace LLMBridge
                 if ( IsShipLineChoice( h.Type ) )
                 {
                     w.Prop( "needs_choice", true );
-                    WriteShipLineChoices( w, h, planet, hacker, me );
+                    WriteShipLineChoices( w, h, planet, hacker, me, why == null );
                 }
                 w.Prop( "can_hack", why == null );
                 if ( why != null ) w.Prop( "reason", why );

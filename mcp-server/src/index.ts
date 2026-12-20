@@ -9,7 +9,7 @@ import { z } from "zod";
 import { BridgeClient, HOST } from "./bridge.js";
 import { ActivityLog, type Kind } from "./log.js";
 
-const VERSION = "0.3.0";
+const VERSION = "0.4.0";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.LLMBRIDGE_PORT ?? 39871);
 const logDir = process.env.LLMBRIDGE_LOG_DIR ?? path.resolve(here, "..", "..", "logs");
@@ -26,38 +26,48 @@ const INSTRUCTIONS = `You are playing AI War 2 (a grand-strategy RTS against an 
 
 Conventions:
 - Planets are given by index ("i" in get_game_state) or by name; fleets by id or name. Unit and entity ids come from get_planet_detail.
+- Static facts are sent once: call get_map at the start (every planet's links, and the factions). get_game_state then lists explored planets in full and unexplored ones as [i, name].
+- Unit types are named by "type" (display name); "type_id" appears only when it differs from the name without spaces. Orders accept either.
+- Fields that would be false, zero or empty are left out.
 - Strength numbers are the game's displayed strength (raw / 1000). Metal, science and hacking are raw amounts.
 - AIP (AI Progress) is how angry the AI is. Capturing planets (destroying their command station) and some hacks raise it; the AI's waves and reinforcements scale with it. Spend it deliberately.
 - Capturing an AI planet: your ships do NOT shoot its command station or warp gate on their own. Either set_planet_flag(planet, "try_to_capture", true) there (as the player toggles in the planet menu), or order an attack on the station with attack. get_planet_detail marks such units with "target": "needs_try_to_capture" and shows the planet's flags in my_flags. Once the station is dead, build a command station there.
 - Neutral (claimable) units are claimed automatically by metal flow once the planet is yours and no AI blockers remain; there is no claim order. Their "status" in get_planet_detail says what's holding them up.
 - The game runs in real time. Orders work while paused, so a good rhythm is: pause, look, give orders, then advance(seconds) to let time pass and come back paused.
+- advance stops early when something happens (fleet arrived or lost, hack ended, planet changed hands or explored, enemies where you have units, new wave warning) and returns those events plus every get_game_state piece that changed (resources, AIP, waves, fleets, planets). So advance generously and don't re-read get_game_state after it; use get_planet_detail when you need unit-level detail.
+- Use batch to send several orders (or reads) in one call.
 - Orders are checked before they are queued; a refusal says why. A reply with "verified": false means it was queued but the effect wasn't visible yet.
 - The game's camera follows what you do (orders, close looks) so a viewer can watch; use view to point it deliberately.
-- Start with get_game_state. Use get_planet_detail before attacking or building somewhere, get_buildables / get_hacks / get_techs before spending.`;
+- Start with get_map and get_game_state. Use get_planet_detail before attacking or building somewhere, get_buildables / get_hacks / get_techs before spending.`;
 
 const server = new McpServer({ name: "aiwar2-bridge", version: VERSION }, { instructions: INSTRUCTIONS });
 
 type Args = Record<string, unknown>;
 
-/** Calls the mod, logs the call, and turns the reply into a tool result. */
-async function call(kind: Kind, op: string, args: Args = {}, timeoutMs?: number) {
+/** Calls the mod and logs the call. */
+async function run(kind: Kind, op: string, args: Args = {}, timeoutMs?: number): Promise<{ ok: true; result: unknown } | { ok: false; error: string }> {
   // Drop undefined optional args so the mod sees them as absent.
   const clean: Args = {};
-  for (const [k, v] of Object.entries(args)) if (v !== undefined) clean[k] = v;
+  for (const [k, v] of Object.entries(args ?? {})) if (v !== undefined) clean[k] = v;
   try {
     const reply = await bridge.request(op, clean, timeoutMs);
     log.call(kind, op, clean, reply);
-    if (!reply.ok) {
-      return { isError: true, content: [{ type: "text" as const, text: `${reply.error?.code}: ${reply.error?.message}` }] };
-    }
+    if (!reply.ok) return { ok: false, error: `${reply.error?.code}: ${reply.error?.message}` };
     let result = reply.result;
     if (kind === "ORDER" && result && typeof result === "object" && reply.game_second !== undefined)
       result = { ...result, game_second: reply.game_second };
-    return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
+    return { ok: true, result };
   } catch (e) {
     log.call(kind, op, clean, null, e as Error);
-    return { isError: true, content: [{ type: "text" as const, text: (e as Error).message }] };
+    return { ok: false, error: (e as Error).message };
   }
+}
+
+/** run() as a tool result. */
+async function call(kind: Kind, op: string, args: Args = {}, timeoutMs?: number) {
+  const r = await run(kind, op, args, timeoutMs);
+  if (!r.ok) return { isError: true, content: [{ type: "text" as const, text: r.error }] };
+  return { content: [{ type: "text" as const, text: JSON.stringify(r.result) }] };
 }
 
 const planet = z.union([z.number().int(), z.string()]).describe("Planet index (\"i\" in get_game_state) or name");
@@ -73,11 +83,18 @@ server.registerTool("get_status", {
   annotations: read,
 }, () => call("READ", "status"));
 
+server.registerTool("get_map", {
+  title: "Galaxy map (static)",
+  description: "Call once per game: every planet as [i, name, [linked planet indexes]], and the factions (index, name, type, stance). " +
+    "This doesn't change; advance reports stance changes.",
+  annotations: read,
+}, () => call("READ", "get_map"));
+
 server.registerTool("get_game_state", {
   title: "Game state overview",
-  description: "Compact overview (~2-3k tokens): time and pause state, resources (metal, energy, science, hacking), AIP, threat, " +
-    "incoming waves you've been warned about, factions and stances, your fleets (id, planet, destination, strength), and every planet: " +
-    "name, links, intel level; for explored planets also owner, mark, your/allied/enemy strength and the AIP cost to capture.",
+  description: "Overview: time and pause state, resources (metal, energy, science, hacking), AIP, threat, incoming waves you've been warned about, " +
+    "your fleets (id, planet, destination, strength), explored planets (links, intel, owner, mark, your/allied/enemy strength, capture AIP, your flags) " +
+    "and unexplored planets as [i, name]. advance already returns whatever changed in this, so you rarely need it after the first call.",
   annotations: read,
 }, () => call("READ", "get_state"));
 
@@ -135,8 +152,12 @@ server.registerTool("unpause", {
 
 server.registerTool("advance", {
   title: "Let time pass",
-  description: "Unpause, let the game run for this many game seconds, then pause again. Returns when done. Use it to see what your orders did.",
-  inputSchema: { seconds: z.number().int().min(1).max(600).describe("Game seconds to run (1-600)") },
+  description: "Unpause, let the game run up to this many game seconds, then pause again. Stops early when something happens (unless wake is false). " +
+    "Returns events and every overview piece that changed (same shapes as get_game_state), so it replaces a follow-up get_game_state.",
+  inputSchema: {
+    seconds: z.number().int().min(1).max(600).describe("Most game seconds to run (1-600)"),
+    wake: z.boolean().optional().describe("Stop early on events (default true)"),
+  },
   annotations: order,
 }, (a) => call("ORDER", "advance", a, Math.max(30_000, a.seconds * 5_000 + 30_000)));
 
@@ -235,6 +256,41 @@ server.registerTool("view", {
   },
   annotations: order,
 }, (a) => call("ORDER", "view", a));
+
+// ---------------------------------------------------------------- batch
+
+/** Tools batch can run: tool name -> [kind, protocol op]. */
+const BATCHABLE: Record<string, [Kind, string]> = {
+  get_status: ["READ", "status"], get_map: ["READ", "get_map"], get_game_state: ["READ", "get_state"],
+  get_planet_detail: ["READ", "get_planet"], get_fleet: ["READ", "get_fleet"], get_buildables: ["READ", "get_buildables"],
+  get_hacks: ["READ", "get_hacks"], get_techs: ["READ", "get_techs"],
+  pause: ["ORDER", "pause"], unpause: ["ORDER", "unpause"], set_speed: ["ORDER", "set_speed"],
+  move_fleet: ["ORDER", "move_fleet"], stop_fleet: ["ORDER", "stop_fleet"], attack: ["ORDER", "attack"],
+  set_planet_flag: ["ORDER", "set_planet_flag"], build: ["ORDER", "build"], hack: ["ORDER", "hack"],
+  unlock_tech: ["ORDER", "unlock_tech"], view: ["ORDER", "view"],
+};
+
+server.registerTool("batch", {
+  title: "Several calls at once",
+  description: "Run several tools in order in one call, e.g. three unlock_tech plus two move_fleet, or get_planet_detail for several planets. " +
+    "Each item is {tool, args} with the same args the tool takes. Every item runs even if an earlier one fails; the reply lists each result or error. " +
+    "Not for advance.",
+  inputSchema: {
+    calls: z.array(z.object({
+      tool: z.enum(Object.keys(BATCHABLE) as [string, ...string[]]),
+      args: z.record(z.string(), z.unknown()).optional(),
+    })).min(1).max(20),
+  },
+  annotations: order,
+}, async (a) => {
+  const out: unknown[] = [];
+  for (const c of a.calls) {
+    const [kind, op] = BATCHABLE[c.tool];
+    const r = await run(kind, op, (c.args ?? {}) as Args);
+    out.push(r.ok ? { tool: c.tool, result: r.result } : { tool: c.tool, error: r.error });
+  }
+  return { content: [{ type: "text" as const, text: JSON.stringify(out) }] };
+});
 
 // ---------------------------------------------------------------- run
 

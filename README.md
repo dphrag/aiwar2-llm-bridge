@@ -101,9 +101,9 @@ needs `127.0.0.1`. Build it there and add to `claude_desktop_config.json`:
 
 Environment: `LLMBRIDGE_PORT` (default 39871), `LLMBRIDGE_LOG_DIR` (default `logs/` in this repo).
 
-**Tools:** `get_status`, `get_game_state`, `get_planet_detail`, `get_fleet`, `get_buildables`,
+**Tools:** `get_status`, `get_map`, `get_game_state`, `get_planet_detail`, `get_fleet`, `get_buildables`,
 `get_hacks`, `get_techs` (reads); `pause`, `unpause`, `advance`, `set_speed`, `move_fleet`,
-`stop_fleet`, `attack`, `set_planet_flag`, `build`, `hack`, `unlock_tech` (orders); `view` (camera). They map one-to-one onto the protocol
+`stop_fleet`, `attack`, `set_planet_flag`, `build`, `hack`, `unlock_tech` (orders); `view` (camera); `batch` (up to 20 of the others in one call, each result or error listed; not `advance`). They map one-to-one onto the protocol
 ops below. The server also sends Claude a short briefing (fog of war, strength units, AIP, the
 pause / order / advance rhythm, and that taking an AI planet needs `try_to_capture` or an attack order).
 
@@ -142,10 +142,11 @@ Newline-delimited JSON over `127.0.0.1:39871`. Every request gets one reply line
 | `ping` | | `{pong, version}` |
 | `status` | | in game?, paused, game second, snapshot file. Works from the main menu. |
 | `get_state` | | the compact overview (below) |
-| `get_planet` | `planet`: index or name | visible units grouped by faction, type and mark, plus hacking/science left and your planet flags (`my_flags`). Claimable units have a `status` (`automatic`, `waiting`, `planet_not_yours`, `ai_units_block_claiming`); hostile units your ships won't shoot unprompted have `target`: `needs_try_to_capture`, `attack_order_only` or `never` |
+| `get_map` | | static facts, sent once: every planet as `[i, name, [links]]`, and the factions (index, name, type, stance) |
+| `get_planet` | `planet`: index or name | visible units grouped by faction, type and mark, plus hacking/science left. Your flags show as `try_to_capture` / `avoid` when on. With claimable units, `claiming` says whether the game is claiming them (`automatic`) or what blocks it (`planet_not_yours`, `ai_units_block_claiming`), and each has its `wait_s`; hostile units your ships won't shoot unprompted have `target`: `needs_try_to_capture`, `attack_order_only` or `never` |
 | `get_fleet` | `fleet`: id or name | the fleet's lines: type, mark, count, cap |
 | `snapshot_now` | | writes `state.json` now |
-| `get_buildables` | `planet` | what the planet's build menu offers you: `type_id`, name, mark, metal each, fleet, built/cap, `can_build` + `reason` |
+| `get_buildables` | `planet` | what the planet's build menu offers you: `fleets` (id → name) once, then items: type, mark, metal each, fleet id, built/cap, `can_build` + `reason` |
 | `get_hacks` | `planet` | hacks the sidebar offers there: `hack_id`, target id, hacking cost (or per second), duration, AIP on completion, `can_hack` + `reason`; plus your hacks running against that planet (from any hacker) with progress. Target-menu hacks (Sabotage) are listed once per target; ship-line grant hacks have `needs_choice` and `choices` (ship line, ships, strength, `can`) for `default_hacker` |
 | `get_techs` | `all`: include techs that help none of your fleets | `tech_id`, name, level, science cost, `can_unlock` + `reason` |
 
@@ -154,7 +155,7 @@ Commands (all go through the game's own command queue, the same payloads its UI 
 | op | args | does |
 |---|---|---|
 | `pause` / `unpause` | | |
-| `advance` | `seconds` (1-600) | unpauses, waits that many game seconds, pauses again; replies `{from, to}` when done |
+| `advance` | `seconds` (1-600), optional `wake` (default true) | unpauses, runs up to that many game seconds, pauses again. With `wake` it stops at the end of the first game second something happened: a fleet arrived, stopped or was lost, a hack ended, a planet changed hands or was explored, enemies appeared where you have units, a new wave warning. Replies `{from, to, woke_early, events, changes}`; `changes` holds every `get_state` piece that changed (resources, aip, threat, waves, factions, fleets + `fleets_gone`, planets) in the same shapes |
 | `set_speed` | `offset` (0 = normal; range in the reply) | game speed |
 | `move_fleet` | `fleet`, `planet` | sends every ship of the fleet that can move, pathing through wormholes; ships already at `planet` but heading away stop there |
 | `stop_fleet` | `fleet` | cancels the fleet's move orders (ships in transit stop where they are) |
@@ -182,7 +183,10 @@ Error codes: `bad_json`, `bad_request`, `unknown_op`, `missing_argument`, `bad_a
 
 ### `get_state`
 
-About 8 KB (~2.5k tokens) for an 80-planet galaxy early on; under 1 ms on the game's main thread.
+About 3 KB for an 80-planet galaxy early on (links of unexplored planets and the factions are in `get_map`); under 1 ms on the game's main thread.
+
+To save tokens, fields that would be false, zero or empty are left out, and `type_id` appears only when it isn't the
+display name without spaces (orders accept either).
 
 - `time`: `game_second`, `paused`, `speed_offset` (0 = default speed)
 - `me`: your faction index and name
@@ -190,11 +194,11 @@ About 8 KB (~2.5k tokens) for an 80-planet galaxy early on; under 1 ms on the ga
 - `aip`: current, total, floor, reduction
 - `threat`: the top bar's Threat counter
 - `waves`: incoming AI waves you've been warned about: target planet, launch countdown, strength
-- `factions`: index, name, type, stance towards you (`me`, `friendly`, `neutral`, `hostile`)
 - `fleets`: your fleets: id, name, kind, planet, destination, flagship id, strength
-- `planets`: one entry per planet: `i`, `name`, `links`, `intel`. For explored planets also `owner`
-  (faction index), `mark` (AI planets), `seen_s_ago` (when the data is old), `mine` / `allied` /
-  `enemy` strengths, `capture_aip`.
+- `planets`: explored planets: `i`, `name`, `links`, `intel`, `owner` (faction index), `mark` (AI planets),
+  `last_seen` (game second, when the data is old), `mine` / `allied` / `enemy` strengths, `capture_aip`,
+  `try_to_capture` / `avoid` when those flags are on
+- `unexplored`: `[i, name]` pairs
 
 Strengths are divided by 1000, like the game displays them.
 
@@ -203,7 +207,7 @@ Strengths are divided by 1000, like the game displays them.
 Only what the player could see in the game's UI:
 - Every planet's name, position and links are on the galaxy map. Owner, mark and strength
   appear once a planet is explored (`intel` other than `unexplored`).
-- Explored-but-not-watched planets show the last data seen, marked `stale` / `seen_s_ago`.
+- Explored-but-not-watched planets show the last data seen, marked `stale` / `last_seen`.
 - Units are listed only if the game says the player can see them. Hostile cloaked ships
   appear only as a `cloaked` count and strength, like the planet sidebar shows them.
 - Waves appear only once the game is warning you about them.

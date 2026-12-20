@@ -149,11 +149,10 @@ namespace LLMBridge
                 .Prop( "name", Clean( me.GetDisplayName() ) )
                 .EndObject();
 
-            WriteResources( w, me );
-            WriteAIP( w );
-            WriteThreatTotals( w, me );
-            WriteWaves( w );
-            WriteFactions( w, me );
+            w.Key( "resources" ); WriteResources( w, me );
+            w.Key( "aip" ); WriteAIP( w );
+            w.Key( "threat" ); WriteThreatTotals( w, me );
+            w.Key( "waves" ); WriteWaves( w );
             WriteFleets( w, me );
             WritePlanetList( w, me );
 
@@ -166,7 +165,7 @@ namespace LLMBridge
             double income = secPerFrame > 0 ? me.LastFrame_MetalProduced.ToFloatNonSim() / secPerFrame : 0;
             double spend = secPerFrame > 0 ? me.LastFrame_MetalSpent.ToFloatNonSim() / secPerFrame : 0;
 
-            w.Key( "resources" ).BeginObject()
+            w.BeginObject()
                 .Prop( "metal", me.StoredMetal.IntValue )
                 .Prop( "metal_storage", Num( me.MetalStorage ) )
                 .Prop( "metal_income_per_s", income, 0 )
@@ -186,7 +185,7 @@ namespace LLMBridge
         private static void WriteAIP( JsonWriter w )
         {
             GlobalAIWorldBaseInfo ai = GlobalAIWorldBaseInfo.Instance;
-            w.Key( "aip" ).BeginObject();
+            w.BeginObject();
             if ( ai != null )
             {
                 w.Prop( "current", FactionUtilityMethods.Instance.GetCurrentAIP().IntValue )
@@ -207,7 +206,7 @@ namespace LLMBridge
                 if ( data.RelativeToHumanTeam_ThreatStrength > 0 ) vsHumans += data.RelativeToHumanTeam_ThreatStrength;
                 if ( data.RelativeToOtherFaction_ThreatStrength > 0 ) vsOthers += data.RelativeToOtherFaction_ThreatStrength;
             }
-            w.Key( "threat" ).BeginObject()
+            w.BeginObject()
                 .Prop( "against_humans", vsHumans / 1000.0 )
                 .Prop( "against_others", vsOthers / 1000.0 )
                 .EndObject();
@@ -216,7 +215,7 @@ namespace LLMBridge
         private static void WriteWaves( JsonWriter w )
         {
             int now = World_AIW2.Instance.GameSecond;
-            w.Key( "waves" ).BeginArray();
+            w.BeginArray();
             foreach ( PlannedWave wave in WaveUtils.KnownWavesAgainstHumanWorlds ) // only playerBeingAlerted
             {
                 Faction from = World_AIW2.Instance.GetFactionByIndex( wave.SendingFactionIndex );
@@ -241,7 +240,7 @@ namespace LLMBridge
 
         private static void WriteFactions( JsonWriter w, Faction me )
         {
-            w.Key( "factions" ).BeginArray();
+            w.BeginArray();
             for ( int i = 0; i < World_AIW2.Instance.Factions.Count; i++ )
             {
                 Faction f = World_AIW2.Instance.Factions[i];
@@ -303,11 +302,94 @@ namespace LLMBridge
             w.Key( "planets" ).BeginArray();
             foreach ( Planet p in World_AIW2.Instance.Planets( false ) )
             {
+                if ( !Explored( p ) ) continue;
                 w.BeginObject();
                 WritePlanetCore( w, p, me, minimalFog );
                 w.EndObject();
             }
             w.EndArray();
+            // the map's static facts (all links, factions) are in get_map
+            w.Key( "unexplored" ).BeginArray();
+            foreach ( Planet p in World_AIW2.Instance.Planets( false ) )
+                if ( !Explored( p ) ) w.BeginArray().Value( (int)p.Index ).Value( p.Name ).EndArray();
+            w.EndArray();
+        }
+
+        // ---------------------------------------------------------------- get_map
+
+        /// <summary>What doesn't change during a game (or rarely): every planet's links, and the factions.</summary>
+        public static void WriteMap( JsonWriter w )
+        {
+            Faction me = Me;
+            w.BeginObject();
+            w.Key( "planets" ).BeginArray();
+            foreach ( Planet p in World_AIW2.Instance.Planets( false ) )
+            {
+                w.BeginArray().Value( (int)p.Index ).Value( p.Name ).BeginArray();
+                foreach ( Planet n in p.LinkedNeighbors( false ) ) w.Value( (int)n.Index );
+                w.EndArray().EndArray();
+            }
+            w.EndArray();
+            w.Key( "factions" ); WriteFactions( w, me );
+            w.EndObject();
+        }
+
+        // ---------------------------------------------------------------- change digest
+
+        private static string Frag( Action<JsonWriter> write ) { var w = new JsonWriter( 256 ); write( w ); return w.ToString(); }
+
+        /// <summary>The overview cut into keyed pieces, so advance can report only what changed.</summary>
+        public static SCG.Dictionary<string, string> Pieces()
+        {
+            Faction me = Me;
+            bool minimalFog = AIWar2GalaxySettingQuickAccess.GalaxyMinimalFogOfWar;
+            var d = new SCG.Dictionary<string, string>();
+            d["resources"] = Frag( w => WriteResources( w, me ) );
+            d["aip"] = Frag( w => WriteAIP( w ) );
+            d["threat"] = Frag( w => WriteThreatTotals( w, me ) );
+            d["waves"] = Frag( w => WriteWaves( w ) );
+            d["factions"] = Frag( w => WriteFactions( w, me ) );
+            foreach ( Fleet fleet in World_AIW2.Instance.Fleets( me, FleetStatus.CenterpieceMustLive ) )
+                if ( IsListedFleet( fleet ) )
+                    d["fleet:" + fleet.FleetID] = Frag( w => { WriteFleetHeader( w, fleet ); w.EndObject(); } );
+            foreach ( Planet p in World_AIW2.Instance.Planets( false ) )
+                if ( Explored( p ) )
+                    d["planet:" + p.Index] = Frag( w => { w.BeginObject(); WritePlanetCore( w, p, me, minimalFog ); w.EndObject(); } );
+            return d;
+        }
+
+        /// <summary>Writes the pieces that changed between two Pieces() calls (same shapes as get_state).</summary>
+        public static void WriteChanges( JsonWriter w, SCG.Dictionary<string, string> before, SCG.Dictionary<string, string> after )
+        {
+            w.BeginObject();
+            foreach ( string k in new[] { "resources", "aip", "threat", "waves", "factions" } )
+                if ( !before.TryGetValue( k, out string b ) || b != after[k] ) w.Key( k ).Raw( after[k] );
+            WriteChangedGroup( w, "fleet:", "fleets", "fleets_gone", before, after );
+            WriteChangedGroup( w, "planet:", "planets", null, before, after );
+            w.EndObject();
+        }
+
+        private static void WriteChangedGroup( JsonWriter w, string prefix, string key, string goneKey,
+                                               SCG.Dictionary<string, string> before, SCG.Dictionary<string, string> after )
+        {
+            bool open = false;
+            foreach ( var kv in after )
+            {
+                if ( !kv.Key.StartsWith( prefix, StringComparison.Ordinal ) ) continue;
+                if ( before.TryGetValue( kv.Key, out string b ) && b == kv.Value ) continue;
+                if ( !open ) { w.Key( key ).BeginArray(); open = true; }
+                w.Raw( kv.Value );
+            }
+            if ( open ) w.EndArray();
+            if ( goneKey == null ) return;
+            open = false;
+            foreach ( var kv in before )
+            {
+                if ( !kv.Key.StartsWith( prefix, StringComparison.Ordinal ) || after.ContainsKey( kv.Key ) ) continue;
+                if ( !open ) { w.Key( goneKey ).BeginArray(); open = true; }
+                w.Value( int.Parse( kv.Key.Substring( prefix.Length ) ) );
+            }
+            if ( open ) w.EndArray();
         }
 
         /// <summary>Planet fields shared by the summary list and the detail view.</summary>
@@ -330,7 +412,7 @@ namespace LLMBridge
                 w.Prop( "influenced_by", (int)p.PrimaryInfluencingFaction );
 
             if ( !Watched( p ) )
-                w.Prop( "seen_s_ago", World_AIW2.Instance.GameSecond - p.GetGameSecondLastHadVision() );
+                w.Prop( "last_seen", p.GetGameSecondLastHadVision() );
 
             Window_InGameHoverPlanetInfo.GetPlanetFactionalData( p,
                 out int threat, out int guard, out int myTotal, out int myMobile, out int myAlliedTotal, out int myAlliedMobile,
@@ -426,13 +508,10 @@ namespace LLMBridge
             int scienceLeft = p.GetScienceLeftForHumans().IntValue;
             if ( scienceLeft > 0 ) w.Prop( "science_left", scienceLeft );
 
+            // my flags: try_to_capture / avoid are in the core fields above, present only when on
             PlanetFaction myFlags = p.GetPlanetFactionForFaction( me );
-            if ( myFlags != null )
-                w.Key( "my_flags" ).BeginObject()
-                    .Prop( "try_to_capture", myFlags.GetPlanetFactionBooleanFlag( PlanetFactionBooleanFlag.TryToCapture ) )
-                    .Prop( "do_not_path_through", myFlags.GetPlanetFactionBooleanFlag( PlanetFactionBooleanFlag.DoNotPathThrough ) )
-                    .EndObject();
             string claimBlocker = ClaimBlocker( p );
+            bool anyClaimable = false;
 
             // group visible entities by faction, then by type and mark
             var byFaction = new SCG.Dictionary<int, FactionGroups>();
@@ -491,10 +570,9 @@ namespace LLMBridge
                 {
                     GameEntityTypeData t = kv.Key.Type;
                     Group g = kv.Value;
-                    w.BeginObject()
-                        .Prop( "type", Clean( t.DisplayName ) )
-                        .Prop( "type_id", t.InternalName )
-                        .Prop( "mark", (int)kv.Key.Mark )
+                    w.BeginObject();
+                    TypeProps( w, t );
+                    w.Prop( "mark", (int)kv.Key.Mark )
                         .Prop( "n", g.Count )
                         .Prop( "strength", g.Strength );
                     if ( g.Crippled > 0 ) w.Prop( "crippled", g.Crippled );
@@ -510,8 +588,7 @@ namespace LLMBridge
                         int wait = myPF == null ? 0 : g.First.GetRemainingSecondsBeforeCanClaim( myPF );
                         if ( wait > 0 ) w.Prop( "wait_s", wait );
                         if ( t.EnergyUsage > 0 ) w.Prop( "energy", t.EnergyUsage );
-                        // claiming is automatic (a metal flow) once nothing blocks it
-                        w.Prop( "status", claimBlocker ?? ( wait > 0 ? "waiting" : "automatic" ) );
+                        anyClaimable = true;
                         w.EndObject();
                     }
                     string hint = null;
@@ -535,9 +612,25 @@ namespace LLMBridge
                 w.EndObject();
             }
             w.EndArray();
+            // claiming is automatic (a metal flow) once nothing blocks it
+            if ( anyClaimable ) w.Prop( "claiming", claimBlocker ?? "automatic" );
 
             w.EndObject();
         }
+
+        /// <summary>
+        /// "type" (display name), plus "type_id" only when it isn't the name without spaces:
+        /// orders accept either, so the id is only sent when it adds something.
+        /// </summary>
+        public static void TypeProps( JsonWriter w, GameEntityTypeData t, string nameKey = "type", string idKey = "type_id" )
+        {
+            string name = Clean( t.DisplayName );
+            w.Prop( nameKey, name );
+            if ( !IdIsName( t.InternalName, name ) ) w.Prop( idKey, t.InternalName );
+        }
+
+        public static bool IdIsName( string id, string name ) =>
+            name != null && string.Equals( id, name.Replace( " ", "" ), StringComparison.OrdinalIgnoreCase );
 
         // ---------------------------------------------------------------- get_fleet
 
@@ -551,9 +644,8 @@ namespace LLMBridge
                 if ( t == null ) continue;
                 int present = mem.GetCountPresent( true, ExtraFromStacks.IncludePrecalc );
                 if ( mem.EffectiveSquadCap <= 0 && present <= 0 ) continue; // same as the sidebar
-                w.BeginObject()
-                    .Prop( "type", Clean( t.DisplayName ) )
-                    .Prop( "type_id", t.InternalName );
+                w.BeginObject();
+                TypeProps( w, t );
                 if ( mem.ForMark != null ) w.Prop( "mark", (int)mem.ForMark.MarkLevel.Ordinal );
                 w.Prop( "n", present );
                 if ( mem.EffectiveSquadCap >= 0 ) w.Prop( "cap", mem.EffectiveSquadCap );

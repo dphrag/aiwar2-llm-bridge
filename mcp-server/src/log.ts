@@ -107,10 +107,11 @@ function describe(log: ActivityLog, op: string, a: Record<string, any>): string 
 /** What happened, for successes. */
 function summarize(log: ActivityLog, op: string, a: Record<string, any>, r: any): string {
   switch (op) {
+    case "get_map": return `read the galaxy map: ${(r.planets ?? []).length} planets, ${(r.factions ?? []).length} factions`;
     case "get_state": {
-      const explored = (r.planets ?? []).filter((p: any) => p.intel !== "unexplored").length;
+      const explored = (r.planets ?? []).length;
       const waves = (r.waves ?? []).length;
-      return `looked at the galaxy: ${explored}/${(r.planets ?? []).length} planets explored, metal ${fmtNum(r.resources?.metal ?? 0)}, ` +
+      return `looked at the galaxy: ${explored}/${explored + (r.unexplored ?? []).length} planets explored, metal ${fmtNum(r.resources?.metal ?? 0)}, ` +
         `science ${fmtNum(r.resources?.science ?? 0)}, AIP ${r.aip?.current}${waves ? `, ${waves} wave(s) incoming` : ""}`;
     }
     case "get_planet": {
@@ -134,7 +135,11 @@ function summarize(log: ActivityLog, op: string, a: Record<string, any>, r: any)
     case "status": return r.in_game ? `status: in game, ${r.paused ? "paused" : "running"}` : `status: not in a game (${r.reason})`;
     case "pause": return r.changed ? "paused the game" : "pause (already paused)";
     case "unpause": return r.changed ? "unpaused the game" : "unpause (already running)";
-    case "advance": return `let the game run ${fmtGameTime(r.from)} -> ${fmtGameTime(r.to)}${r.note ? ` (${r.note})` : ""}`;
+    case "advance": {
+      const ev = (r.events ?? []) as string[];
+      return `let the game run ${fmtGameTime(r.from)} -> ${fmtGameTime(r.to)}${r.woke_early ? " (stopped early)" : ""}` +
+        `${ev.length ? `: ${ev.slice(0, 4).join("; ")}${ev.length > 4 ? ` +${ev.length - 4} more` : ""}` : ""}${r.note ? ` (${r.note})` : ""}`;
+    }
     case "set_speed": return `set game speed to ${r.speed_offset >= 0 ? "+" : ""}${r.speed_offset}`;
     case "move_fleet": {
       const parts = [`sent ${log.fleet(r.fleet)} to ${r.to_name}`];
