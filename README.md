@@ -1,7 +1,7 @@
 # AI War 2 LLM bridge
 
 Lets an LLM (Claude) play AI War 2 through structured data instead of screenshots: an
-in-game mod exposes the game state (and, from Phase 3, orders) over a localhost socket, and
+in-game mod exposes the game state and takes orders over a localhost socket, and
 an MCP server (Phase 4) wraps that as tools.
 
 ```
@@ -12,7 +12,7 @@ Claude ──stdio── MCP server (Phase 4) ──TCP 127.0.0.1:39871── LL
 | Phase | Status |
 |---|---|
 | 2. State export mod | done |
-| 3. Commands (pause, move, build, hack…) | next |
+| 3. Commands (pause, move, build, hack…) | built, testing |
 | 4. MCP server + readable logs | to do |
 
 ## Layout
@@ -77,9 +77,33 @@ Newline-delimited JSON over `127.0.0.1:39871`. Every request gets one reply line
 | `get_planet` | `planet`: index or name | visible units grouped by faction, type and mark, plus hacking/science left |
 | `get_fleet` | `fleet`: id or name | the fleet's lines: type, mark, count, cap |
 | `snapshot_now` | | writes `state.json` now |
+| `get_buildables` | `planet` | what the planet's build menu offers you: `type_id`, name, mark, metal each, fleet, built/cap, `can_build` + `reason` |
+| `get_hacks` | `planet` | hacks the sidebar offers there: `hack_id`, target id, hacking cost (or per second), duration, AIP on completion, `can_hack` + `reason`; plus your hacks running against that planet (from any hacker) with progress |
+| `get_techs` | `all`: include techs that help none of your fleets | `tech_id`, name, level, science cost, `can_unlock` + `reason` |
+
+Commands (all go through the game's own command queue, the same payloads its UI sends):
+
+| op | args | does |
+|---|---|---|
+| `pause` / `unpause` | | |
+| `advance` | `seconds` (1-600) | unpauses, waits that many game seconds, pauses again; replies `{from, to}` when done |
+| `set_speed` | `offset` (0 = normal; range in the reply) | game speed |
+| `move_fleet` | `fleet`, `planet` | sends every ship of the fleet that can move, pathing through wormholes; ships already at `planet` but heading away stop there |
+| `stop_fleet` | `fleet` | cancels the fleet's move orders (ships in transit stop where they are) |
+| `build` | `planet`, `type` (`type_id` or name), optional `fleet` | fills that fleet line up to its cap at the planet (the game picks positions, like double-clicking the build button), or places a command station |
+| `hack` | `planet`, `hack`, optional `target` (entity id) | starts the hack with the hacker the game would pick |
+| `unlock_tech` | `tech` | one level of a tech |
+
+A command is checked first (the reply is an error with a reason if the game would refuse it),
+then queued. The reply waits until the effect shows in the game (destination set, units placed,
+hack running, level up), at most 3 s, and says `"verified": true`; `false` plus a `note` means it
+was queued but nothing changed yet. Hacks that need a choice from a submenu (grant a ship line,
+pick a planet) aren't supported yet. Commands are applied while the game is paused too. Every command and every refusal goes to `bridge.log`.
 
 Error codes: `bad_json`, `bad_request`, `unknown_op`, `missing_argument`, `bad_argument`,
-`not_in_game`, `unknown_planet`, `unknown_fleet`, `too_many_clients`, `line_too_long`,
+`not_in_game`, `not_now`, `busy`, `unknown_planet`, `unknown_fleet`, `unknown_tech`,
+`already_there`, `cannot_move`, `no_path`, `not_buildable`, `cannot_build`, `not_hackable`,
+`cannot_hack`, `cannot_unlock`, `ambiguous`, `too_many_clients`, `line_too_long`,
 `internal_error`.
 
 ### `get_state`

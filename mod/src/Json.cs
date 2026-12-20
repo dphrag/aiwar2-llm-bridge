@@ -198,6 +198,13 @@ namespace LLMBridge
 
         public string Str( string k, string def = null ) => d.TryGetValue( k, out var v ) && v != null ? Convert.ToString( v, CultureInfo.InvariantCulture ) : def;
 
+        /// <summary>Required integer: missing_argument when absent.</summary>
+        public int Int( string k )
+        {
+            if ( !Has( k ) ) throw new BridgeError( "missing_argument", "'" + k + "' is required" );
+            return Int( k, 0 );
+        }
+
         public int Int( string k, int def )
         {
             if ( !d.TryGetValue( k, out var v ) || v == null ) return def;

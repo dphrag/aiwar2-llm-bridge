@@ -16,7 +16,7 @@ namespace LLMBridge
     /// </summary>
     public sealed class BridgeBehaviour : MonoBehaviour
     {
-        public const string ModVersion = "0.2.0";
+        public const string ModVersion = "0.3.1";
         private const int MaxRequestsPerFrame = 8;
 
         public static BridgeBehaviour Instance;
@@ -108,8 +108,9 @@ namespace LLMBridge
             if ( server != null )
             {
                 for ( int i = 0; i < MaxRequestsPerFrame && server.Incoming.TryDequeue( out var req ); i++ )
-                    req.Client.Send( Handle( req.Line ) );
+                    HandleRequest( req );
             }
+            CheckPending();
 
             int interval = BridgeSettings.SnapshotSeconds;
             if ( interval > 0 && now >= nextSnapshot )
@@ -164,7 +165,19 @@ namespace LLMBridge
 
         // ---------------------------------------------------------------- requests
 
-        private string Handle( string line )
+        private sealed class Pending
+        {
+            public BridgeClient Client;
+            public object Id;
+            public string Op;
+            public Deferred Deferred;
+            public Stopwatch Watch;
+        }
+
+        private readonly SCG.List<Pending> pending = new SCG.List<Pending>();
+        private const int MaxPending = 32;
+
+        private void HandleRequest( PendingRequest req )
         {
             object id = null;
             string op = null;
@@ -172,7 +185,7 @@ namespace LLMBridge
             try
             {
                 SCG.Dictionary<string, object> obj;
-                try { obj = JsonReader.Parse( line ) as SCG.Dictionary<string, object>; }
+                try { obj = JsonReader.Parse( req.Line ) as SCG.Dictionary<string, object>; }
                 catch ( FormatException e ) { throw new BridgeError( "bad_json", e.Message ); }
                 if ( obj == null ) throw new BridgeError( "bad_request", "request must be a JSON object" );
                 obj.TryGetValue( "id", out id );
@@ -181,29 +194,95 @@ namespace LLMBridge
                 if ( string.IsNullOrEmpty( op ) ) throw new BridgeError( "bad_request", "'op' is required" );
 
                 var w = new JsonWriter( 16384 );
-                w.BeginObject();
-                WriteId( w, id );
-                w.Prop( "ok", true ).Prop( "op", op );
-                w.Key( "result" );
-                Dispatch( op, args, w );
-                if ( World.Instance != null && World.Instance.IsLoaded && World_AIW2.Instance != null )
-                    w.Prop( "game_second", World_AIW2.Instance.GameSecond );
-                w.Prop( "ms", sw.Elapsed.TotalMilliseconds, 1 );
-                w.EndObject();
-                return w.ToString();
+                Deferred d = Dispatch( op, args, w );
+                if ( d == null )
+                {
+                    req.Client.Send( Success( id, op, w.ToString(), sw ) );
+                    return;
+                }
+                if ( pending.Count >= MaxPending )
+                {
+                    d.OnAbandon?.Invoke();
+                    throw new BridgeError( "busy", "too many commands waiting for the game" );
+                }
+                pending.Add( new Pending { Client = req.Client, Id = id, Op = op, Deferred = d, Watch = sw } );
             }
             catch ( Exception e )
             {
-                string code = e is BridgeError be ? be.Code : "internal_error";
-                if ( !( e is BridgeError ) ) Log( "error handling '" + op + "': " + e );
-                var w = new JsonWriter( 512 );
-                w.BeginObject();
-                WriteId( w, id );
-                w.Prop( "ok", false );
-                if ( op != null ) w.Prop( "op", op );
-                w.Key( "error" ).BeginObject().Prop( "code", code ).Prop( "message", e.Message ).EndObject();
-                w.EndObject();
-                return w.ToString();
+                req.Client.Send( Failure( id, op, e ) );
+            }
+        }
+
+        /// <summary>Answers commands whose effect is now visible in the game (or that timed out).</summary>
+        private void CheckPending()
+        {
+            for ( int i = pending.Count - 1; i >= 0; i-- )
+            {
+                Pending p = pending[i];
+                string reply = null;
+                try
+                {
+                    if ( !p.Client.IsOpen )
+                    {
+                        pending.RemoveAt( i );
+                        p.Deferred.OnAbandon?.Invoke();
+                        continue;
+                    }
+                    bool inGame = StateExporter.WhyNotInGame() == null;
+                    bool done = inGame && p.Deferred.Done();
+                    bool timedOut = !done && p.Watch.Elapsed.TotalSeconds >= p.Deferred.TimeoutSeconds;
+                    if ( !inGame ) throw new BridgeError( "not_in_game", "the game ended before the command finished" );
+                    if ( !done && !timedOut ) continue;
+                    var w = new JsonWriter( 2048 );
+                    p.Deferred.Write( w, timedOut );
+                    reply = Success( p.Id, p.Op, w.ToString(), p.Watch );
+                }
+                catch ( Exception e )
+                {
+                    try { p.Deferred.OnAbandon?.Invoke(); } catch { }
+                    reply = Failure( p.Id, p.Op, e );
+                }
+                pending.RemoveAt( i );
+                p.Client.Send( reply );
+            }
+        }
+
+        private static string Success( object id, string op, string resultJson, Stopwatch sw )
+        {
+            var w = new JsonWriter( resultJson.Length + 128 );
+            w.BeginObject();
+            WriteId( w, id );
+            w.Prop( "ok", true ).Prop( "op", op );
+            w.Key( "result" ).Raw( resultJson );
+            if ( World.Instance != null && World.Instance.IsLoaded && World_AIW2.Instance != null )
+                w.Prop( "game_second", World_AIW2.Instance.GameSecond );
+            w.Prop( "ms", sw.Elapsed.TotalMilliseconds, 1 );
+            w.EndObject();
+            return w.ToString();
+        }
+
+        private static string Failure( object id, string op, Exception e )
+        {
+            string code = e is BridgeError be ? be.Code : "internal_error";
+            if ( !( e is BridgeError ) ) Log( "error handling '" + op + "': " + e );
+            else if ( op != null && IsCommand( op ) ) Log( "rejected " + op + ": " + code + ": " + e.Message );
+            var w = new JsonWriter( 512 );
+            w.BeginObject();
+            WriteId( w, id );
+            w.Prop( "ok", false );
+            if ( op != null ) w.Prop( "op", op );
+            w.Key( "error" ).BeginObject().Prop( "code", code ).Prop( "message", e.Message ).EndObject();
+            w.EndObject();
+            return w.ToString();
+        }
+
+        private static bool IsCommand( string op )
+        {
+            switch ( op )
+            {
+                case "pause": case "unpause": case "advance": case "set_speed": case "move_fleet": case "stop_fleet":
+                case "build": case "hack": case "unlock_tech": return true;
+                default: return false;
             }
         }
 
@@ -215,13 +294,13 @@ namespace LLMBridge
             else w.Null();
         }
 
-        private void Dispatch( string op, JsonArgs args, JsonWriter w )
+        private Deferred Dispatch( string op, JsonArgs args, JsonWriter w )
         {
             switch ( op )
             {
                 case "ping":
                     w.BeginObject().Prop( "pong", true ).Prop( "version", ModVersion ).EndObject();
-                    return;
+                    return null;
 
                 case "status":
                 {
@@ -235,34 +314,51 @@ namespace LLMBridge
                      .Prop( "snapshot_file", SnapshotPath )
                      .Prop( "snapshot_seconds", BridgeSettings.SnapshotSeconds )
                      .EndObject();
-                    return;
+                    return null;
                 }
 
                 case "get_state":
                     RequireGame();
                     StateExporter.WriteState( w );
-                    return;
+                    return null;
 
                 case "get_planet":
                     RequireGame();
                     StateExporter.WritePlanet( w, StateExporter.FindPlanet( args ) );
-                    return;
+                    return null;
 
                 case "get_fleet":
                     RequireGame();
                     StateExporter.WriteFleet( w, StateExporter.FindMyFleet( args ) );
-                    return;
+                    return null;
 
                 case "snapshot_now":
                     RequireGame();
                     WriteSnapshotFile();
                     w.BeginObject().Prop( "file", SnapshotPath ).EndObject();
-                    return;
+                    return null;
+
+                case "get_buildables": RequireGame(); Commands.WriteBuildables( w, args ); return null;
+                case "get_hacks":      RequireGame(); Commands.WriteHacks( w, args ); return null;
+                case "get_techs":      RequireGame(); Commands.WriteTechs( w, args ); return null;
+
+                case "pause":       RequireGame(); return Commands.Pause( true );
+                case "unpause":     RequireGame(); return Commands.Pause( false );
+                case "advance":     RequireGame(); return Commands.Advance( args );
+                case "set_speed":   RequireGame(); return Commands.SetSpeed( args );
+                case "move_fleet":  RequireGame(); return Commands.MoveFleet( args );
+                case "stop_fleet":  RequireGame(); return Commands.StopFleet( args );
+                case "build":       RequireGame(); return Commands.Build( args );
+                case "hack":        RequireGame(); return Commands.Hack( args );
+                case "unlock_tech": RequireGame(); return Commands.UnlockTech( args );
 
                 default:
-                    throw new BridgeError( "unknown_op", "unknown op '" + op + "'. Known: ping, status, get_state, get_planet, get_fleet, snapshot_now" );
+                    throw new BridgeError( "unknown_op", "unknown op '" + op + "'. Known: " + KnownOps );
             }
         }
+
+        private const string KnownOps = "ping, status, get_state, get_planet, get_fleet, snapshot_now, get_buildables, get_hacks, get_techs, " +
+                                        "pause, unpause, advance, set_speed, move_fleet, stop_fleet, build, hack, unlock_tech";
 
         private static void RequireGame()
         {

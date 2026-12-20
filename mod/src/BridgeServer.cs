@@ -90,6 +90,7 @@ namespace LLMBridge
         private readonly TcpClient tcp;
         private readonly BlockingCollection<string> outbox = new BlockingCollection<string>( 256 );
         private volatile bool closed;
+        public bool IsOpen => !closed;
         public readonly string Remote;
 
         internal BridgeClient( BridgeServer server, TcpClient tcp )
