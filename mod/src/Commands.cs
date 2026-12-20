@@ -221,6 +221,7 @@ namespace LLMBridge
             if ( byPlanet.Count > 0 && noPath.Count == byPlanet.Count && stopIds.Count == 0 )
                 throw new BridgeError( "no_path", "no route to " + target.Name + " from " + string.Join( ", ", noPath ) );
 
+            CameraDirector.Follow( fleet, ShotKind.Order, StateExporter.Clean( fleet.GetName() ) + " heading to " + target.Name );
             BridgeBehaviour.Log( "cmd move_fleet " + fleet.FleetID + " (" + StateExporter.Clean( fleet.GetName() ) + ") -> " + target.Name + " [" + target.Index + "], " + movers + " ships, " + pathLength + " hops" +
                                  ( stopIds.Count > 0 ? ", " + stopIds.Count + " stopped" : "" ) );
 
@@ -281,6 +282,8 @@ namespace LLMBridge
             foreach ( GameEntity_Squad s in MovableShips( fleet, me ) ) ids.Add( s.PrimaryKeyID );
             if ( ids.Count == 0 ) throw new BridgeError( "cannot_move", "fleet " + fleet.FleetID + " has no ships that can move" );
             QueueStop( ids );
+            GameEntity_Squad stoppedAt = fleet.Centerpiece.GetSquad();
+            if ( stoppedAt != null ) CameraDirector.Request( stoppedAt.Planet, ShotKind.Order, StateExporter.Clean( fleet.GetName() ) + " stopping" );
             BridgeBehaviour.Log( "cmd stop_fleet " + fleet.FleetID + " (" + StateExporter.Clean( fleet.GetName() ) + "), " + ids.Count + " ships" );
             int fleetId = fleet.FleetID;
             Func<GameEntity_Squad> flagship = () => World_AIW2.Instance.GetFleetByID( fleetId )?.Centerpiece.GetSquad();
@@ -481,6 +484,7 @@ namespace LLMBridge
             Queue( mem.Fleet.Faction, cmd );
 
             int before = pick.Built, cap = pick.Cap;
+            CameraDirector.Request( planet, ShotKind.Order, "building " + Name( mem.TypeData ) + " at " + planet.Name );
             BridgeBehaviour.Log( "cmd build " + mem.TypeData.InternalName + " at " + planet.Name + " [" + planet.Index + "] fleet " + mem.Fleet.FleetID + " (" + before + "/" + cap + ")" );
             return new Deferred
             {
@@ -513,6 +517,7 @@ namespace LLMBridge
             cmd.RelatedPoints.Add( pick.Builder.WorldLocation ); // the game finds a safe spot nearby
             cmd.RelatedMagnitude = 1;
             Queue( cmd );
+            CameraDirector.Request( planet, ShotKind.Order, "placing a command station at " + planet.Name );
             BridgeBehaviour.Log( "cmd build command station " + pick.Type.InternalName + " at " + planet.Name + " [" + planet.Index + "]" );
             return new Deferred
             {
@@ -676,6 +681,7 @@ namespace LLMBridge
             Queue( cmd );
 
             int hackerId = hacker.PrimaryKeyID;
+            CameraDirector.Request( planet, ShotKind.Order, "hacking at " + planet.Name );
             BridgeBehaviour.Log( "cmd hack " + opt.Type.InternalName + " at " + planet.Name + " [" + planet.Index + "] target " +
                                  ( opt.Target != null ? opt.Target.PrimaryKeyID + " " + Name( opt.Target.TypeData ) : "planet" ) + " by " + hackerId );
             return new Deferred

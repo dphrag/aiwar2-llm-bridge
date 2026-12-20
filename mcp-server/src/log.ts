@@ -97,6 +97,7 @@ function describe(log: ActivityLog, op: string, a: Record<string, any>): string 
     case "set_speed": return `set speed ${a.offset}`;
     case "get_planet": case "get_buildables": case "get_hacks": return `${op} ${log.planet(a.planet)}`;
     case "get_fleet": return `get_fleet ${log.fleet(a.fleet)}`;
+    case "view": return `camera to ${a.fleet !== undefined ? log.fleet(a.fleet) : a.planet !== undefined ? log.planet(a.planet) : a.galaxy_map ? "galaxy map" : "auto"}`;
     default: return op;
   }
 }
@@ -147,6 +148,11 @@ function summarize(log: ActivityLog, op: string, a: Record<string, any>, r: any)
     case "hack": {
       const cost = r.hacking_cost !== undefined ? `${r.hacking_cost} hacking points` : `${r.hacking_per_s} hacking/s`;
       return `started hack "${r.hack}" at ${log.planet(r.planet)}${r.target_id !== undefined ? ` on #${r.target_id}` : ""} (${cost}, ${r.duration_s}s)`;
+    }
+    case "view": {
+      if (r.following_fleet !== undefined) return `camera: following ${log.fleet(r.following_fleet)}${r.planet_name ? ` (at ${r.planet_name})` : ""}`;
+      if (a.planet === undefined && a.fleet === undefined && a.galaxy_map === undefined) return "camera: back to the auto-director";
+      return `camera: ${r.galaxy_map ? "galaxy map" : r.planet_name ?? "?"}${a.why ? ` (${a.why})` : ""}`;
     }
     case "unlock_tech": return `unlocked ${r.tech} level ${r.level} (${fmtNum(r.cost)} science, ${fmtNum(r.science_left)} left)`;
     default: return op;

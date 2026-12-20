@@ -60,6 +60,19 @@ cat "/mnt/c/Program Files (x86)/Steam/steamapps/common/AI War 2/PlayerData/LLMBr
 | LLM Bridge Port | 39871 | localhost only |
 | Snapshot Interval (s) | 10 | writes `PlayerData/LLMBridge/state.json`; 0 = off |
 | Hide 'Game Not In Focus' Notice | on | hides the red notice at the top right while the game window isn't focused |
+| Camera Follows Claude | on | the view jumps to Claude's orders and close looks, follows fleets it sends, and Claude can point it (`view`) |
+| Camera Auto-Director | on | when Claude is quiet, shows the biggest visible fight involving you, or a planet a wave is about to hit |
+| Auto-Director After (s) | 10 | how long Claude must be quiet first |
+| Leave My Camera Alone For (s) | 30 | after you move the view yourself, the bridge keeps its hands off |
+
+### Camera
+
+So a viewer sees what matters, the mod moves the game's camera with the same calls as clicking a
+notification. Each move has a priority: Claude pointing it (`view`) holds ~20 s, an order ~4 s,
+a close look (`get_planet`, `get_buildables`, `get_hacks`) ~3 s, an auto-director shot ~10 s
+(sooner if a much bigger fight starts). A fleet Claude sends is followed hop by hop until it
+arrives. The auto-director only considers planets you can see right now. If you switch planets
+yourself, it backs off. Camera moves are logged in `bridge.log`.
 
 ## Connecting Claude (MCP server)
 
@@ -89,7 +102,7 @@ Environment: `LLMBRIDGE_PORT` (default 39871), `LLMBRIDGE_LOG_DIR` (default `log
 
 **Tools:** `get_status`, `get_game_state`, `get_planet_detail`, `get_fleet`, `get_buildables`,
 `get_hacks`, `get_techs` (reads); `pause`, `unpause`, `advance`, `set_speed`, `move_fleet`,
-`stop_fleet`, `build`, `hack`, `unlock_tech` (orders). They map one-to-one onto the protocol
+`stop_fleet`, `build`, `hack`, `unlock_tech` (orders); `view` (camera). They map one-to-one onto the protocol
 ops below. The server also sends Claude a short briefing (fog of war, strength units, AIP, the
 pause / order / advance rhythm).
 
@@ -147,6 +160,8 @@ Commands (all go through the game's own command queue, the same payloads its UI 
 | `build` | `planet`, `type` (`type_id` or name), optional `fleet` | fills that fleet line up to its cap at the planet (the game picks positions, like double-clicking the build button), or places a command station |
 | `hack` | `planet`, `hack`, optional `target` (entity id) | starts the hack with the hacker the game would pick |
 | `unlock_tech` | `tech` | one level of a tech |
+| `view` | `planet`, or `fleet` (follow it), and/or `galaxy_map` (bool); optional `why`; none = back to the auto-director | points the camera |
+| `camera` | | where the camera is and why |
 
 A command is checked first (the reply is an error with a reason if the game would refuse it),
 then queued. The reply waits until the effect shows in the game (destination set, units placed,

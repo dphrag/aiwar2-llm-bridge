@@ -9,7 +9,7 @@ import { z } from "zod";
 import { BridgeClient, HOST } from "./bridge.js";
 import { ActivityLog, type Kind } from "./log.js";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.LLMBRIDGE_PORT ?? 39871);
 const logDir = process.env.LLMBRIDGE_LOG_DIR ?? path.resolve(here, "..", "..", "logs");
@@ -30,6 +30,7 @@ Conventions:
 - AIP (AI Progress) is how angry the AI is. Capturing planets (destroying their command station) and some hacks raise it; the AI's waves and reinforcements scale with it. Spend it deliberately.
 - The game runs in real time. Orders work while paused, so a good rhythm is: pause, look, give orders, then advance(seconds) to let time pass and come back paused.
 - Orders are checked before they are queued; a refusal says why. A reply with "verified": false means it was queued but the effect wasn't visible yet.
+- The game's camera follows what you do (orders, close looks) so a viewer can watch; use view to point it deliberately.
 - Start with get_game_state. Use get_planet_detail before attacking or building somewhere, get_buildables / get_hacks / get_techs before spending.`;
 
 const server = new McpServer({ name: "aiwar2-bridge", version: VERSION }, { instructions: INSTRUCTIONS });
@@ -187,6 +188,23 @@ server.registerTool("unlock_tech", {
   inputSchema: { tech: z.string().describe("tech_id (or name) from get_techs") },
   annotations: order,
 }, (a) => call("ORDER", "unlock_tech", a));
+
+// ---------------------------------------------------------------- camera
+
+server.registerTool("view", {
+  title: "Point the camera",
+  description: "Point the game's camera for the viewer: show a planet, follow one of your fleets as it travels, or switch the galaxy map on/off. " +
+    "It holds for about 20 s before your orders move it again. Call with no arguments to hand the camera back to the auto-director " +
+    "(which shows visible fights and incoming waves when you're idle). Orders and get_planet_detail already move the camera on their own; " +
+    "use this when you want the viewer to watch something specific, e.g. an attack you just launched.",
+  inputSchema: {
+    planet: planet.optional(),
+    fleet: fleet.optional(),
+    galaxy_map: z.boolean().optional().describe("true = galaxy map view, false = planet view"),
+    why: z.string().optional().describe("Short reason, shown in logs (e.g. 'watching the assault on Bal')"),
+  },
+  annotations: order,
+}, (a) => call("ORDER", "view", a));
 
 // ---------------------------------------------------------------- run
 

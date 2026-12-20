@@ -16,7 +16,7 @@ namespace LLMBridge
     /// </summary>
     public sealed class BridgeBehaviour : MonoBehaviour
     {
-        public const string ModVersion = "0.3.4";
+        public const string ModVersion = "0.4.0";
         private const int MaxRequestsPerFrame = 8;
 
         public static BridgeBehaviour Instance;
@@ -27,6 +27,7 @@ namespace LLMBridge
         private float nextSnapshot;
         private volatile bool snapshotWriteInFlight;
         private bool focusFilterFailed;
+        private bool cameraFailed;
 
         private static readonly SCG.HashSet<string> offThreadSources = new SCG.HashSet<string>();
 
@@ -114,6 +115,8 @@ namespace LLMBridge
                     HandleRequest( req );
             }
             CheckPending();
+            try { CameraDirector.Update(); }
+            catch ( Exception e ) { if ( !cameraFailed ) { cameraFailed = true; Log( "camera director failed: " + e ); } }
 
             int interval = BridgeSettings.SnapshotSeconds;
             if ( interval > 0 && now >= nextSnapshot )
@@ -328,6 +331,7 @@ namespace LLMBridge
                 case "get_planet":
                     RequireGame();
                     StateExporter.WritePlanet( w, StateExporter.FindPlanet( args ) );
+                    Look( args );
                     return null;
 
                 case "get_fleet":
@@ -359,8 +363,10 @@ namespace LLMBridge
                     return null;
                 }
 
-                case "get_buildables": RequireGame(); Commands.WriteBuildables( w, args ); return null;
-                case "get_hacks":      RequireGame(); Commands.WriteHacks( w, args ); return null;
+                case "get_buildables": RequireGame(); Commands.WriteBuildables( w, args ); Look( args ); return null;
+                case "get_hacks":      RequireGame(); Commands.WriteHacks( w, args ); Look( args ); return null;
+                case "view":           RequireGame(); CameraDirector.WriteView( w, args ); return null;
+                case "camera":         RequireGame(); CameraDirector.WriteStatus( w ); return null;
                 case "get_techs":      RequireGame(); Commands.WriteTechs( w, args ); return null;
 
                 case "pause":       RequireGame(); return Commands.Pause( true );
@@ -379,7 +385,18 @@ namespace LLMBridge
         }
 
         private const string KnownOps = "ping, status, get_state, get_planet, get_fleet, snapshot_now, get_buildables, get_hacks, get_techs, " +
-                                        "pause, unpause, advance, set_speed, move_fleet, stop_fleet, build, hack, unlock_tech";
+                                        "pause, unpause, advance, set_speed, move_fleet, stop_fleet, build, hack, unlock_tech, view, camera";
+
+        /// <summary>Claude looked closely at a planet: the camera may follow (never fails the request).</summary>
+        private static void Look( JsonArgs args )
+        {
+            try
+            {
+                Planet p = StateExporter.FindPlanet( args );
+                if ( StateExporter.Explored( p ) ) CameraDirector.Request( p, ShotKind.Look, "Claude is looking at " + p.Name );
+            }
+            catch { }
+        }
 
         private static void RequireGame()
         {
@@ -431,6 +448,10 @@ namespace LLMBridge
         public static int Port = DefaultPort;
         public static int SnapshotSeconds = 10;
         public static bool HideFocusNotice = true;
+        public static bool CameraFollowClaude = true;
+        public static bool CameraAutoDirector = true;
+        public static int CameraIdleSeconds = 10;
+        public static int CameraManualPauseSeconds = 30;
 
         public static void Reload()
         {
@@ -443,6 +464,10 @@ namespace LLMBridge
                 Port = port >= 1024 && port <= 65535 ? port : DefaultPort;
                 SnapshotSeconds = Math.Max( 0, s.GetIntBySetting( "LLMBridge_SnapshotSeconds" ) );
                 HideFocusNotice = s.GetBoolBySetting( "LLMBridge_HideFocusNotice" );
+                CameraFollowClaude = s.GetBoolBySetting( "LLMBridge_CameraFollowClaude" );
+                CameraAutoDirector = s.GetBoolBySetting( "LLMBridge_CameraAutoDirector" );
+                CameraIdleSeconds = Math.Max( 0, s.GetIntBySetting( "LLMBridge_CameraIdleSeconds" ) );
+                CameraManualPauseSeconds = Math.Max( 0, s.GetIntBySetting( "LLMBridge_CameraManualPauseSeconds" ) );
             }
             catch { /* settings table not ready yet: keep defaults */ }
         }

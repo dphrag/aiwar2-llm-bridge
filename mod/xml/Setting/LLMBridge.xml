@@ -12,4 +12,16 @@
   <setting name="LLMBridge_HideFocusNotice" category="Game" subcategory="LLMBridge" display_name="Hide 'Game Not In Focus' Notice"
       description="Don't show the red 'Game Not In Focus' notice at the top right when the game window isn't focused (the game still ignores keyboard and mouse then)."
       type="BoolToggle" default="true" />
+  <setting name="LLMBridge_CameraFollowClaude" category="Game" subcategory="LLMBridge" display_name="Camera Follows Claude"
+      description="Move the view to where Claude gives orders or looks closely, follow fleets it sends, and let it point the camera."
+      type="BoolToggle" default="true" />
+  <setting name="LLMBridge_CameraAutoDirector" category="Game" subcategory="LLMBridge" display_name="Camera Auto-Director"
+      description="When Claude has been quiet for a while, show the biggest fight you can see that involves you, or a planet an announced wave is about to hit."
+      type="BoolToggle" default="true" />
+  <setting name="LLMBridge_CameraIdleSeconds" category="Game" subcategory="LLMBridge" display_name="Auto-Director After (s)"
+      description="Seconds without Claude moving the camera before the auto-director takes over."
+      type="IntTextbox" default="10" />
+  <setting name="LLMBridge_CameraManualPauseSeconds" category="Game" subcategory="LLMBridge" display_name="Leave My Camera Alone For (s)"
+      description="After you move the view yourself, the bridge doesn't move the camera for this many seconds."
+      type="IntTextbox" default="30" />
 </root>
