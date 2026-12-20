@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <setting_subcategory parent="Game" name="LLMBridge" display_name="LLM Bridge" color="4FC3F7"
+      description="Local connection that lets an AI assistant read the game state (and later issue orders). Only listens on 127.0.0.1." />
+</root>

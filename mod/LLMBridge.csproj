@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Builds XMLMods/LLMBridge/ModdableLogicDLLs/LLMBridge.dll (see scripts/deploy.sh).
+
+    Compiles against the game's own Unity Mono class libraries (ReliableDLLStorage) instead
+    of .NET Framework reference assemblies, the same way Arcen builds the shipped code, so
+    what we compile against is exactly what runs. AIW2Root can be overridden:
+      dotnet build -p:AIW2Root=/path/to/AI\ War\ 2
+  -->
+  <PropertyGroup>
+    <AIW2Root Condition="'$(AIW2Root)' == ''">/mnt/c/Program Files (x86)/Steam/steamapps/common/AI War 2</AIW2Root>
+    <TargetFramework>net472</TargetFramework>
+    <LangVersion>13.0</LangVersion>
+    <AssemblyName>LLMBridge</AssemblyName>
+    <RootNamespace>LLMBridge</RootNamespace>
+    <OutputType>Library</OutputType>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+    <Optimize>true</Optimize>
+    <DebugType>portable</DebugType>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- use the game's mscorlib, not reference assemblies -->
+    <NoStdLib>true</NoStdLib>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <FrameworkPathOverride>$(AIW2Root)/ReliableDLLStorage</FrameworkPathOverride>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+    <!-- Arcen's code has its own List/Dictionary types that collide with System.Collections.Generic -->
+    <NoWarn>$(NoWarn);CS0436;MSB3277</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="mscorlib"><HintPath>$(AIW2Root)/ReliableDLLStorage/mscorlib.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="netstandard"><HintPath>$(AIW2Root)/ReliableDLLStorage/netstandard.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="System"><HintPath>$(AIW2Root)/ReliableDLLStorage/System.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="System.Core"><HintPath>$(AIW2Root)/ReliableDLLStorage/System.Core.dll</HintPath><Private>false</Private></Reference>
+
+    <Reference Include="ArcenUniversal"><HintPath>$(AIW2Root)/ReliableDLLStorage/ArcenDLLs/ArcenUniversal.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="ArcenAIW2Core"><HintPath>$(AIW2Root)/ReliableDLLStorage/ArcenDLLs/ArcenAIW2Core.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="AIWarExternalCode"><HintPath>$(AIW2Root)/ReliableDLLStorage/ArcenDLLs/AIWarExternalCode.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="AIWarExternalDeepProcessingCode"><HintPath>$(AIW2Root)/ReliableDLLStorage/ArcenDLLs/AIWarExternalDeepProcessingCode.dll</HintPath><Private>false</Private></Reference>
+
+    <Reference Include="UnityEngine"><HintPath>$(AIW2Root)/ReliableDLLStorage/UnityEngine.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(AIW2Root)/ReliableDLLStorage/UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>

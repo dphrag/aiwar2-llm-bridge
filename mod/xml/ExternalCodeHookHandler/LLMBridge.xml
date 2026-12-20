@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <!-- Creates the bridge's GameObject once the main game visuals exist (main thread). -->
+  <handler name="LLMBridge_Init" hook="MainGameVisualsInitialized"
+           dll_name="LLMBridge" type_name="LLMBridge.BridgeHook_Init" />
+</root>

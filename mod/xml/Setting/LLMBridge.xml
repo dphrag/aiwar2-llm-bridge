@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <setting name="LLMBridge_Enabled" category="Game" subcategory="LLMBridge" display_name="Enable LLM Bridge"
+      description="Listen on 127.0.0.1 for JSON requests from a local client (the MCP server)."
+      type="BoolToggle" default="true" />
+  <setting name="LLMBridge_Port" category="Game" subcategory="LLMBridge" display_name="LLM Bridge Port"
+      description="Localhost TCP port. Default 47823. Changes apply within a few seconds."
+      type="IntTextbox" default="47823" />
+  <setting name="LLMBridge_SnapshotSeconds" category="Game" subcategory="LLMBridge" display_name="LLM Bridge Snapshot Interval (s)"
+      description="Write the game state to PlayerData/LLMBridge/state.json every this many real seconds. 0 = off."
+      type="IntTextbox" default="10" />
+</root>
