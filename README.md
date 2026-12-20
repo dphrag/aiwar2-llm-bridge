@@ -64,6 +64,7 @@ cat "/mnt/c/Program Files (x86)/Steam/steamapps/common/AI War 2/PlayerData/LLMBr
 | Camera Auto-Director | on | when Claude is quiet, shows the biggest visible fight involving you, or a planet a wave is about to hit |
 | Auto-Director After (s) | 10 | how long Claude must be quiet first |
 | Leave My Camera Alone For (s) | 30 | after you move the view yourself, the bridge keeps its hands off |
+| Show Claude's Orders In The Message Log | on | every order (and refusal) appears in the message log, bottom left, plus Claude's own comments from `say`, marked "(thinking)"; click a line to jump to its planet |
 | Camera Zoom When It Moves | 2400 | when the bridge moves to a planet it centres the view and zooms out this far (5-3400); 0 = leave the zoom alone |
 
 ### Camera
@@ -115,7 +116,7 @@ Environment: `LLMBRIDGE_PORT` (default 39871), `LLMBRIDGE_LOG_DIR` (default `log
 
 **Tools:** `get_status`, `get_map`, `get_game_state`, `get_planet_detail`, `get_fleet`, `get_buildables`,
 `get_hacks`, `get_techs` (reads); `pause`, `unpause`, `advance`, `set_speed`, `move_fleet`,
-`stop_fleet`, `set_fleet_mode`, `attack`, `set_planet_flag`, `build`, `scrap`, `hack`, `unlock_tech` (orders); `view` (camera); `batch` (up to 20 of the others in one call, each result or error listed; not `advance`). They map one-to-one onto the protocol
+`stop_fleet`, `set_fleet_mode`, `attack`, `set_planet_flag`, `build`, `scrap`, `hack`, `unlock_tech` (orders); `view` (camera); `say` (Claude's strategy and comments in the game chat; Claude is told to post its plan at the start, when it changes, after big moments and every ~10 game minutes, and `advance` replies carry a `reminder` after 10 quiet game minutes); `batch` (up to 20 of the others in one call, each result or error listed; not `advance`). They map one-to-one onto the protocol
 ops below. The server also sends Claude a short briefing (fog of war, strength units, AIP, the
 pause / order / advance rhythm, and that taking an AI planet needs `try_to_capture` or an attack order).
 
@@ -179,6 +180,7 @@ Commands (all go through the game's own command queue, the same payloads its UI 
 | `hack` | `planet`, `hack`, optional `target` (entity id), `choice` (ship line for grant hacks), `hacker` (fleet id or name) | starts the hack; by default with the hacker the game would pick |
 | `unlock_tech` | `tech` | one level of a tech |
 | `view` | `planet`, or `fleet` (follow it), and/or `galaxy_map` (bool), `zoom` (5-3400, this shot only); optional `why`; none = back to the auto-director | points the camera |
+| `say` | `text` (≤400 chars, one paragraph; `<`/`>` are replaced), optional `planet` (makes the line clickable) | posts it in the message log as "Claude (thinking): …" and logs it as a `SAY` line in the activity log and overlay. Replies `{posted, chars}` |
 | `camera` | | where the camera is and why |
 
 A command is checked first (the reply is an error with a reason if the game would refuse it),

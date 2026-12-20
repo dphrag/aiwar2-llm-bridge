@@ -8,7 +8,7 @@ import type { BridgeReply } from "./bridge.js";
 
 const OVERLAY_LINES = 8;
 
-export type Kind = "READ" | "ORDER" | "INFO";
+export type Kind = "READ" | "ORDER" | "SAY" | "INFO";
 
 export interface Names { planets: Map<number, string>; fleets: Map<number, string> }
 
@@ -104,6 +104,7 @@ function describe(log: ActivityLog, op: string, a: Record<string, any>): string 
     case "set_speed": return `set speed ${a.offset}`;
     case "get_planet": case "get_buildables": case "get_hacks": return a.planet === undefined ? op : `${op} ${log.planet(a.planet)}`;
     case "get_fleet": return `get_fleet ${log.fleet(a.fleet)}`;
+    case "say": return `Claude: ${a.text}`;
     case "view": return `camera to ${a.fleet !== undefined ? log.fleet(a.fleet) : a.planet !== undefined ? log.planet(a.planet) : a.galaxy_map ? "galaxy map" : "auto"}`;
     default: return op;
   }
@@ -172,6 +173,7 @@ function summarize(log: ActivityLog, op: string, a: Record<string, any>, r: any)
       if (a.planet === undefined && a.fleet === undefined && a.galaxy_map === undefined) return "camera: back to the auto-director";
       return `camera: ${r.galaxy_map ? "galaxy map" : r.planet_name ?? "?"}${a.zoom ? `, zoom ${a.zoom}` : ""}${a.why ? ` (${a.why})` : ""}`;
     }
+    case "say": return `Claude: ${a.text}`;
     case "unlock_tech": return `unlocked ${r.tech} level ${r.level} (${fmtNum(r.cost)} science, ${fmtNum(r.science_left)} left)`;
     default: return op;
   }

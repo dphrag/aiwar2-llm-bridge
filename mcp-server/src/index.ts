@@ -9,7 +9,7 @@ import { z } from "zod";
 import { BridgeClient, HOST } from "./bridge.js";
 import { ActivityLog, type Kind } from "./log.js";
 
-const VERSION = "0.6.0";
+const VERSION = "0.7.0";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.LLMBRIDGE_PORT ?? 39871);
 const logDir = process.env.LLMBRIDGE_LOG_DIR ?? path.resolve(here, "..", "..", "logs");
@@ -44,6 +44,7 @@ Conventions:
 - Before building economy structures, check per_s in get_buildables: some consume resources (a Matter Converter eats 500 metal/s each). scrap undoes a bad build.
 - Orders are checked before they are queued; a refusal says why. A reply with "verified": false means it was queued but the effect wasn't visible yet.
 - The game's camera follows what you do (orders, close looks) so a viewer can watch; use view to point it deliberately.
+- People may be watching. Use say to tell them your strategy in the game chat: once at the start (your read of the map and your plan), whenever the plan changes, after big moments (a capture, a lost station, a wave beaten or a nasty surprise), and otherwise every 10 or so game minutes. One to three plain sentences about what you're doing and why, by planet and fleet names, not ids or field names. Don't narrate every order (those already show in the chat).
 - Start with get_map and get_game_state. Use get_planet_detail before attacking or building somewhere, get_buildables / get_hacks / get_techs before spending.`;
 
 const server = new McpServer({ name: "aiwar2-bridge", version: VERSION }, { instructions: INSTRUCTIONS });
@@ -60,7 +61,7 @@ async function run(kind: Kind, op: string, args: Args = {}, timeoutMs?: number):
     log.call(kind, op, clean, reply);
     if (!reply.ok) return { ok: false, error: `${reply.error?.code}: ${reply.error?.message}` };
     let result = reply.result;
-    if (kind === "ORDER" && result && typeof result === "object" && reply.game_second !== undefined)
+    if ((kind === "ORDER" || kind === "SAY") && result && typeof result === "object" && reply.game_second !== undefined)
       result = { ...result, game_second: reply.game_second };
     return { ok: true, result };
   } catch (e) {
@@ -170,7 +171,18 @@ server.registerTool("advance", {
     wake: z.boolean().optional().describe("Stop early on events (default true)"),
   },
   annotations: order,
-}, (a) => call("ORDER", "advance", a, Math.max(30_000, a.seconds * 5_000 + 30_000)));
+}, async (a) => {
+  const r = await run("ORDER", "advance", a, Math.max(30_000, a.seconds * 5_000 + 30_000));
+  if (!r.ok) return { isError: true, content: [{ type: "text" as const, text: r.error }] };
+  let result = r.result as any;
+  const now = typeof result?.to === "number" ? result.to : undefined;
+  if (now !== undefined) {
+    if (lastSaySecond === null || lastSaySecond > now) lastSaySecond = now; // first advance, or a new game
+    else if (now - lastSaySecond >= SAY_REMINDER_S)
+      result = { ...result, reminder: `You haven't told viewers your plan for ${Math.floor((now - lastSaySecond) / 60)} game minutes: use say.` };
+  }
+  return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
+});
 
 server.registerTool("set_speed", {
   title: "Game speed",
@@ -292,6 +304,29 @@ server.registerTool("view", {
   annotations: order,
 }, (a) => call("ORDER", "view", a));
 
+// ---------------------------------------------------------------- talking to viewers
+
+/** Game second of the last say; advance replies carry a reminder when it's been a while. */
+let lastSaySecond: number | null = null;
+const SAY_REMINDER_S = 600;
+
+server.registerTool("say", {
+  title: "Say something in the game chat",
+  description: "Post a short message in the game's chat, set apart from the order lines, for people watching: your strategy, what you're about to try and why, " +
+    "or what you make of something that just happened. Plain words, 1-3 sentences, at most 400 characters. Optional planet makes the message clickable to that planet.",
+  inputSchema: {
+    text: z.string().min(1).max(400).describe("What to tell viewers, e.g. 'Holding the line at Despair while the Nanocaust softens Tunhe; once it's down I take Tunhe and Kei for their science.'"),
+    planet: planet.optional(),
+  },
+  annotations: order,
+}, async (a) => {
+  const r = await run("SAY", "say", a);
+  if (!r.ok) return { isError: true, content: [{ type: "text" as const, text: r.error }] };
+  const gs = (r.result as any)?.game_second;
+  if (typeof gs === "number") lastSaySecond = gs;
+  return { content: [{ type: "text" as const, text: JSON.stringify(r.result) }] };
+});
+
 // ---------------------------------------------------------------- batch
 
 /** Tools batch can run: tool name -> [kind, protocol op]. */
@@ -302,7 +337,7 @@ const BATCHABLE: Record<string, [Kind, string]> = {
   pause: ["ORDER", "pause"], unpause: ["ORDER", "unpause"], set_speed: ["ORDER", "set_speed"],
   move_fleet: ["ORDER", "move_fleet"], stop_fleet: ["ORDER", "stop_fleet"], set_fleet_mode: ["ORDER", "set_fleet_mode"], attack: ["ORDER", "attack"],
   set_planet_flag: ["ORDER", "set_planet_flag"], build: ["ORDER", "build"], scrap: ["ORDER", "scrap"], hack: ["ORDER", "hack"],
-  unlock_tech: ["ORDER", "unlock_tech"], view: ["ORDER", "view"],
+  unlock_tech: ["ORDER", "unlock_tech"], view: ["ORDER", "view"], say: ["SAY", "say"],
 };
 
 server.registerTool("batch", {
@@ -322,6 +357,7 @@ server.registerTool("batch", {
   for (const c of a.calls) {
     const [kind, op] = BATCHABLE[c.tool];
     const r = await run(kind, op, (c.args ?? {}) as Args);
+    if (r.ok && op === "say" && typeof (r.result as any)?.game_second === "number") lastSaySecond = (r.result as any).game_second;
     out.push(r.ok ? { tool: c.tool, result: r.result } : { tool: c.tool, error: r.error });
   }
   return { content: [{ type: "text" as const, text: JSON.stringify(out) }] };

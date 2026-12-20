@@ -1166,6 +1166,27 @@ namespace LLMBridge
             };
         }
 
+        // ================================================================ chat
+
+        /// <summary>Claude's own words in the game chat: its strategy, what it's about to try, what it thinks happened.</summary>
+        public static void Say( JsonWriter w, JsonArgs a )
+        {
+            string text = ( a.Str( "text" ) ?? "" ).Trim();
+            if ( text.Length == 0 ) throw new BridgeError( "bad_args", "say needs text" );
+            // the chat renders rich text; keep Claude's words plain and one paragraph
+            text = System.Text.RegularExpressions.Regex.Replace( text.Replace( "<", "‹" ).Replace( ">", "›" ), @"\s+", " " );
+            bool cut = text.Length > 400;
+            if ( cut ) text = text.Substring( 0, 397 ).TrimEnd() + "...";
+            Planet p = a.Str( "planet" ) != null ? StateExporter.FindPlanet( a, "planet" ) : null;
+            GameChat.Think( text, p );
+            BridgeBehaviour.Log( "say: " + text );
+            w.BeginObject().Prop( "posted", BridgeSettings.ShowOrdersInChat ).Prop( "chars", text.Length );
+            if ( cut ) w.Prop( "note", "cut to 400 characters" );
+            if ( !BridgeSettings.ShowOrdersInChat ) w.Prop( "note", "chat messages are turned off in the mod settings; it's still in the activity log" );
+            if ( p != null ) w.Prop( "planet", p.Index ).Prop( "planet_name", p.Name );
+            w.EndObject();
+        }
+
         // ================================================================ hacking
 
         private sealed class HackOption

@@ -13,9 +13,16 @@ namespace LLMBridge
     {
         private const string Prefix = "<color=#d97757>Claude</color>: ";
 
-        public static void Say( string text, Planet planetOrNull = null )
+        /// <summary>Claude speaking for itself (its plan, its reasoning), set apart from the order lines.</summary>
+        public const string ThoughtPrefix = "<color=#d97757>Claude</color> <color=#a8a29e>(thinking)</color>: ";
+
+        public static void Say( string text, Planet planetOrNull = null ) => Post( Prefix + text, planetOrNull );
+
+        public static void Think( string text, Planet planetOrNull = null ) => Post( ThoughtPrefix + "<i>" + text + "</i>", planetOrNull );
+
+        private static void Post( string line, Planet planetOrNull )
         {
-            if ( !BridgeSettings.ShowOrdersInChat || string.IsNullOrEmpty( text ) ) return;
+            if ( !BridgeSettings.ShowOrdersInChat || string.IsNullOrEmpty( line ) ) return;
             try
             {
                 IChatClickHandler click = null;
@@ -24,7 +31,7 @@ namespace LLMBridge
                     PlanetViewChatHandlerBase h = ChatClickHandler.CreateNewAs<PlanetViewChatHandlerBase>( "PlanetGeneralFocus" );
                     if ( h != null ) { h.PlanetToView = planetOrNull; click = h; }
                 }
-                World_AIW2.Instance.QueueChatMessageOrCommand( Prefix + text, ChatType.LogToCentralChat, click );
+                World_AIW2.Instance.QueueChatMessageOrCommand( line, ChatType.LogToCentralChat, click );
             }
             catch ( Exception e ) { BridgeBehaviour.Log( "chat message failed: " + e.Message ); }
         }

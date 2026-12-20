@@ -16,7 +16,7 @@ namespace LLMBridge
     /// </summary>
     public sealed class BridgeBehaviour : MonoBehaviour
     {
-        public const string ModVersion = "0.8.1";
+        public const string ModVersion = "0.9.0";
         private const int MaxRequestsPerFrame = 8;
 
         public static BridgeBehaviour Instance;
@@ -377,6 +377,7 @@ namespace LLMBridge
                 case "camera":         RequireGame(); CameraDirector.WriteStatus( w ); return null;
                 case "get_map":        RequireGame(); StateExporter.WriteMap( w ); return null;
                 case "get_techs":      RequireGame(); Commands.WriteTechs( w, args ); return null;
+                case "say":            RequireGame(); Commands.Say( w, args ); return null;
 
                 case "pause":       RequireGame(); return Commands.Pause( true );
                 case "unpause":     RequireGame(); return Commands.Pause( false );
@@ -398,7 +399,7 @@ namespace LLMBridge
         }
 
         private const string KnownOps = "ping, status, get_state, get_map, get_planet, get_fleet, snapshot_now, get_buildables, get_hacks, get_techs, " +
-                                        "pause, unpause, advance, set_speed, move_fleet, stop_fleet, set_fleet_mode, attack, set_planet_flag, build, scrap, hack, unlock_tech, view, camera";
+                                        "pause, unpause, advance, set_speed, move_fleet, stop_fleet, set_fleet_mode, attack, set_planet_flag, build, scrap, hack, unlock_tech, view, camera, say";
 
         /// <summary>Claude looked closely at a planet: the camera may follow (never fails the request).</summary>
         private static void Look( JsonArgs args )
