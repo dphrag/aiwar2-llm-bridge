@@ -12,6 +12,7 @@ namespace LLMBridge
         public int Index;
         public string Name;
         public string Info;     // the extra label the menu shows (cost etc.), may be empty
+        public string Desc;     // the item's tooltip, shortened
         public bool Can;
         public string Reason;
     }
@@ -58,11 +59,22 @@ namespace LLMBridge
                         Index = i,
                         Name = Text( b => impl.GetDisplayNameForItem( b, item ) ),
                         Info = Text( b => impl.GetExtraLabelInfoForItem( b, item, target, planet, type ) ),
+                        Desc = Tooltip( impl, item, target, planet, type ),
                         Can = h == Hackable.CanBeHacked,
                         Reason = h == Hackable.CanBeHacked ? null : StateExporter.Clean( reason ),
                     } );
                 }
                 return result;
+            }
+
+            private static string Tooltip( HackingImplementation_WithMenu<T, W> impl, T item, GameEntity_Squad target, Planet planet, HackingType type )
+            {
+                string t;
+                try { t = Text( b => impl.GetTooltipForItem( b, item, target, planet, type ) ); }
+                catch ( Exception ) { return null; }
+                if ( string.IsNullOrEmpty( t ) ) return null;
+                t = System.Text.RegularExpressions.Regex.Replace( t, "\\s+", " " ).Trim();
+                return t.Length > 400 ? t.Substring( 0, 397 ) + "..." : t;
             }
 
             public void Do( HackingType type, GameEntity_Squad target, Planet planet, int index )

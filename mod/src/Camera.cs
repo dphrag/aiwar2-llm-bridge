@@ -77,6 +77,7 @@ namespace LLMBridge
             if ( p == shotPlanet && !InGalaxy )
             {
                 if ( kind >= shotKind ) { shotKind = kind; shotAt = now; shotWhy = why; }
+                if ( zoomOverride > 0 ) { frameOnArrival = p; frameUntil = now + 3f; } // view{planet, zoom} on the planet already shown
                 return;
             }
             if ( kind < shotKind && now - shotAt < HoldFor( shotKind ) ) return;
@@ -177,7 +178,10 @@ namespace LLMBridge
             w.BeginObject();
             if ( viewed != null ) w.Prop( "planet", viewed.Index ).Prop( "planet_name", viewed.Name );
             w.Prop( "galaxy_map", Engine_AIW2.Instance.CurrentGameViewMode == GameViewMode.GalaxyMapView );
-            w.Prop( "zoom", (int)CurrentZoom ).Prop( "default_zoom", BridgeSettings.CameraZoom );
+            // a zoom asked for is applied on the next frame or two, once the view is on the planet
+            if ( zoomOverride > 0 && frameOnArrival != null ) w.Prop( "zoom", (int)zoomOverride ).Prop( "zoom_pending", true );
+            else w.Prop( "zoom", (int)CurrentZoom );
+            w.Prop( "default_zoom", BridgeSettings.CameraZoom );
             CameraLogicWrapper gcam = ArcenVisualOrganizer.Instance?.GalaxyMapCameraWrapper;
             if ( gcam != null ) w.Prop( "galaxy_zoom", gcam.GetCameraZoom(), 2 );
             w.Prop( "shot", shotKind.ToString().ToLowerInvariant() ).Prop( "why", shotWhy );

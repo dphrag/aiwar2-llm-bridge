@@ -9,7 +9,7 @@ import { z } from "zod";
 import { BridgeClient, HOST } from "./bridge.js";
 import { ActivityLog, type Kind } from "./log.js";
 
-const VERSION = "0.5.1";
+const VERSION = "0.6.0";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.LLMBRIDGE_PORT ?? 39871);
 const logDir = process.env.LLMBRIDGE_LOG_DIR ?? path.resolve(here, "..", "..", "logs");
@@ -33,10 +33,13 @@ Conventions:
 - Structures you can target show "hp" (percent) once damaged.
 - Strength numbers are the game's displayed strength (raw / 1000). Metal, science and hacking are raw amounts.
 - AIP (AI Progress) is how angry the AI is. Capturing planets (destroying their command station) and some hacks raise it; the AI's waves and reinforcements scale with it. Spend it deliberately.
-- Capturing an AI planet: your ships do NOT shoot its command station or warp gate on their own. Either set_planet_flag(planet, "try_to_capture", true) there (as the player toggles in the planet menu), or order an attack on the station with attack. get_planet_detail marks such units with "target": "needs_try_to_capture" and shows the planet's flags in my_flags. Once the station is dead, build a command station there.
+- Capturing an AI planet: your ships do NOT shoot its command station or warp gate on their own. The simple way is attack on the station. Alternatively set_planet_flag(planet, "try_to_capture", true) makes them allowed targets, but ships in the default normal mode only shoot what comes in range, so also put the fleet in pursuit mode (set_fleet_mode) to have it go after them. get_planet_detail marks such units with "target": "needs_try_to_capture". Once the station is dead, build a command station there (a mobile fleet flagship must be at the planet).
+- Fleet modes (set_fleet_mode): normal (hold and shoot what's in range; the default), pursuit (chase anything allowed on the planet), attack_move (engage what's in range while moving). A fleet's line shows "mode" when it isn't normal, and ships_not_with_flagship while its ships are spread out. move_fleet keeps ships together at the slowest one's speed unless together: false.
+- Your command stations leave remains when destroyed and rebuild by themselves once it's safe: the planet then shows my_station: "remains" with a rebuild note, and its planetary fleet flagship_state: "remains".
 - Neutral (claimable) units are claimed automatically by metal flow once the planet is yours and no AI blockers remain; there is no claim order. Their "status" in get_planet_detail says what's holding them up.
 - The game runs in real time. Orders work while paused, so a good rhythm is: pause, look, give orders, then advance(seconds) to let time pass and come back paused.
-- advance stops early when something happens (all of a fleet's ships arrived, a fleet was lost, a hack you started ended, a planet changed hands or was explored, mobile enemies showed up where you have units, a new wave warning) and returns those events plus every get_game_state piece that changed (resources, AIP, waves, fleets, planets). So advance generously and don't re-read get_game_state after it; use get_planet_detail when you need unit-level detail.
+- advance stops early when something happens: all of a fleet's ships arrived, a fleet was lost, a hack you started ended, a planet was explored, "lost: X" / "recovered: X" / "now yours: X" / "AI command station destroyed: X" / other owner changes, "enemies at X" (a real threat where you have units, not where your fleet is already heading), hostile threat massing next to one of your planets, a new wave warning. AIP changes are listed with the game's reason (e.g. "+20 AIP From Death Of AI Command Station at Bal") but don't stop it on their own. It returns those events plus every get_game_state piece that changed (resources, AIP, waves, fleets, planets). So advance generously and don't re-read get_game_state after it; use get_planet_detail when you need unit-level detail.
+- Science comes from each planet's own pool (science_left) and stops when it's empty: resources show science_income_per_s and science_left_to_extract. New planets (and Science Extraction hacks) are what refill it.
 - Use batch to send several orders (or reads) in one call.
 - Before building economy structures, check per_s in get_buildables: some consume resources (a Matter Converter eats 500 metal/s each). scrap undoes a bad build.
 - Orders are checked before they are queued; a refusal says why. A reply with "verified": false means it was queued but the effect wasn't visible yet.
@@ -106,14 +109,16 @@ server.registerTool("get_planet_detail", {
   description: "Everything visible at one planet: units grouped by faction, type and mark (count, strength, structure or mobile), " +
     "ids for command stations, guard posts and other targets, capturable (claimable) units with their metal cost and claim status, cloaked enemies as a count, " +
     "hacking/science still available there, and your flags for the planet (my_flags: try_to_capture, do_not_path_through). " +
-    "Hostile units your ships won't shoot on their own carry \"target\": needs_try_to_capture, attack_order_only or never.",
-  inputSchema: { planet },
+    "Hostile units your ships won't shoot on their own carry \"target\": needs_try_to_capture, attack_order_only or never. " +
+    "Units still self-building show \"building\": n and don't count in strength yet. " +
+    "Friendly or neutral factions that aren't claimable are summarised (unit_count, types, top types) unless full is true.",
+  inputSchema: { planet, full: z.boolean().optional().describe("List every unit type of friendly/neutral factions too (big on allied-faction planets)") },
   annotations: read,
 }, (a) => call("READ", "get_planet", a));
 
 server.registerTool("get_fleet", {
   title: "Fleet detail",
-  description: "One of your fleets: location, destination, strength, and its ship lines (type, mark, count, cap).",
+  description: "One of your fleets: location, destination, strength, mode, and its ship lines (type, mark, count, cap).",
   inputSchema: { fleet },
   annotations: read,
 }, (a) => call("READ", "get_fleet", a));
@@ -122,7 +127,7 @@ server.registerTool("get_buildables", {
   title: "Build menu at a planet",
   description: "What you can build at a planet: each line's type, mark, metal each, owning fleet, built/cap, can_build with a reason, " +
     "and what one unit does: per_s (resources it makes per second; negative = consumes, e.g. a Matter Converter turns metal into energy), energy_use, desc. " +
-    "Command stations appear when you have a mobile fleet flagship at a planet without one. " +
+    "Command stations appear when you have a mobile fleet flagship at a planet without one; their science/hacking per_s is extracted from that planet's pool (see per_s_note). " +
     "Without a planet: only the lines that can still be built, on every planet where you have builders (use it when metal piles up).",
   inputSchema: { planet: planet.optional() },
   annotations: read,
@@ -130,9 +135,9 @@ server.registerTool("get_buildables", {
 
 server.registerTool("get_hacks", {
   title: "Hacks at a planet",
-  description: "Hacks available at a planet (hack_id, target id, hacking point cost or cost per second, duration, AIP on completion, can_hack with a reason), " +
+  description: "Hacks available at a planet (hack_id, what it does in desc/detail, target id, hacking point cost or cost per second, duration, aip_on_completion, can_hack with a reason), " +
     "plus your hacks already running against it with progress. Hacks that pick a target from a menu (e.g. Sabotage) are listed once per target. " +
-    "Hacks that need a choice (ship lines to steal, factions or groups to contact) have needs_choice and a choices list; pass one as hack's choice. " +
+    "Hacks that need a choice (ship lines to steal, factions or groups to contact) have needs_choice and a choices list (with desc and AIP where the game gives them); pass one as hack's choice. " +
     "hacking_committed is what running hacks will cost when they finish.",
   inputSchema: { planet },
   annotations: read,
@@ -140,8 +145,8 @@ server.registerTool("get_hacks", {
 
 server.registerTool("get_techs", {
   title: "Technologies",
-  description: "Tech upgrades (tech_id, current level, science cost of the next level, can_unlock with a reason) and your science. " +
-    "By default only techs that help something you have.",
+  description: "Tech upgrades (tech_id, current level, science cost of the next level, can_unlock with a reason, helps: your ship lines it improves as \"name xN (mkM)\") and your science. " +
+    "By default only techs that help something you have and aren't maxed.",
   inputSchema: { all: z.boolean().optional().describe("Include techs that help none of your current fleets") },
   annotations: read,
 }, (a) => call("READ", "get_techs", a));
@@ -177,10 +182,20 @@ server.registerTool("set_speed", {
 server.registerTool("move_fleet", {
   title: "Move a fleet",
   description: "Send every ship of one of your mobile fleets to a planet, pathing through wormholes. Ships that arrive fight whatever is hostile there. " +
+    "By default they move together at the slowest ship's speed (the game's group move), so the flagship doesn't arrive alone. " +
     "Moving a fleet to the planet it is already at cancels its move.",
-  inputSchema: { fleet, planet },
+  inputSchema: { fleet, planet, together: z.boolean().optional().describe("Move as a group at the slowest ship's speed (default true); false = each ship at full speed") },
   annotations: order,
 }, (a) => call("ORDER", "move_fleet", a));
+
+server.registerTool("set_fleet_mode", {
+  title: "Fleet behaviour mode",
+  description: "Set how a mobile fleet's ships behave (the game's pursuit / attack-move toggles): normal = hold position and shoot what comes in range (default); " +
+    "pursuit = chase anything they're allowed to shoot on the planet (with try_to_capture on, that includes the AI command station and warp gate); " +
+    "attack_move = engage what's in range while moving. Stays until changed.",
+  inputSchema: { fleet, mode: z.enum(["normal", "pursuit", "attack_move"]) },
+  annotations: order,
+}, (a) => call("ORDER", "set_fleet_mode", a));
 
 server.registerTool("stop_fleet", {
   title: "Stop a fleet",
@@ -214,8 +229,8 @@ server.registerTool("scrap", {
 
 server.registerTool("set_planet_flag", {
   title: "Set a planet flag",
-  description: "Set one of your per-planet flags (the planet menu's toggles). try_to_capture: your ships there shoot the AI command station and warp gate, " +
-    "which captures the planet and costs its capture_aip; required to take an AI planet unless you use attack. " +
+  description: "Set one of your per-planet flags (the planet menu's toggles). try_to_capture: the AI command station and warp gate become allowed targets " +
+    "(capturing costs the planet's capture_aip); ships only go after them in pursuit mode (set_fleet_mode), otherwise use attack. " +
     "do_not_path_through: your fleets route around the planet. The reply reads the flag back.",
   inputSchema: {
     planet,
@@ -229,7 +244,7 @@ server.registerTool("build", {
   title: "Build",
   description: "Build at a planet from its build menu (see get_buildables): fills that fleet line up to its cap, and the game picks positions; " +
     "or places a command station to claim a planet that has none. On an AI planet its command station must be destroyed first (that's what raises AIP), " +
-    "and your ships only shoot it after set_planet_flag try_to_capture or an attack order on it. " +
+    "with attack (or try_to_capture plus pursuit mode). A command station needs one of your mobile fleet flagships at the planet. " +
     "Units self-build as metal flows in.",
   inputSchema: {
     planet,
@@ -285,7 +300,7 @@ const BATCHABLE: Record<string, [Kind, string]> = {
   get_planet_detail: ["READ", "get_planet"], get_fleet: ["READ", "get_fleet"], get_buildables: ["READ", "get_buildables"],
   get_hacks: ["READ", "get_hacks"], get_techs: ["READ", "get_techs"],
   pause: ["ORDER", "pause"], unpause: ["ORDER", "unpause"], set_speed: ["ORDER", "set_speed"],
-  move_fleet: ["ORDER", "move_fleet"], stop_fleet: ["ORDER", "stop_fleet"], attack: ["ORDER", "attack"],
+  move_fleet: ["ORDER", "move_fleet"], stop_fleet: ["ORDER", "stop_fleet"], set_fleet_mode: ["ORDER", "set_fleet_mode"], attack: ["ORDER", "attack"],
   set_planet_flag: ["ORDER", "set_planet_flag"], build: ["ORDER", "build"], scrap: ["ORDER", "scrap"], hack: ["ORDER", "hack"],
   unlock_tech: ["ORDER", "unlock_tech"], view: ["ORDER", "view"],
 };

@@ -115,7 +115,7 @@ Environment: `LLMBRIDGE_PORT` (default 39871), `LLMBRIDGE_LOG_DIR` (default `log
 
 **Tools:** `get_status`, `get_map`, `get_game_state`, `get_planet_detail`, `get_fleet`, `get_buildables`,
 `get_hacks`, `get_techs` (reads); `pause`, `unpause`, `advance`, `set_speed`, `move_fleet`,
-`stop_fleet`, `attack`, `set_planet_flag`, `build`, `scrap`, `hack`, `unlock_tech` (orders); `view` (camera); `batch` (up to 20 of the others in one call, each result or error listed; not `advance`). They map one-to-one onto the protocol
+`stop_fleet`, `set_fleet_mode`, `attack`, `set_planet_flag`, `build`, `scrap`, `hack`, `unlock_tech` (orders); `view` (camera); `batch` (up to 20 of the others in one call, each result or error listed; not `advance`). They map one-to-one onto the protocol
 ops below. The server also sends Claude a short briefing (fog of war, strength units, AIP, the
 pause / order / advance rhythm, and that taking an AI planet needs `try_to_capture` or an attack order).
 
@@ -155,25 +155,26 @@ Newline-delimited JSON over `127.0.0.1:39871`. Every request gets one reply line
 | `status` | | in game?, paused, game second, snapshot file. Works from the main menu. |
 | `get_state` | | the compact overview (below) |
 | `get_map` | | static facts, sent once: every planet as `[i, name, [links]]`, and the factions (index, name, type, stance) |
-| `get_planet` | `planet`: index or name | visible units grouped by faction, type and mark, plus hacking/science left. Your flags show as `try_to_capture` / `avoid` when on. With claimable units, `claiming` says whether the game is claiming them (`automatic`) or what blocks it (`planet_not_yours`, `ai_units_block_claiming`), and each has its `wait_s`; hostile units your ships won't shoot unprompted have `target`: `needs_try_to_capture`, `attack_order_only` or `never` |
-| `get_fleet` | `fleet`: id or name | the fleet's lines: type, mark, count, cap |
+| `get_planet` | `planet`: index or name, optional `full` | visible units grouped by faction, type and mark, plus hacking/science left. Units still self-building are counted as `building` and add no strength yet. Friendly/neutral factions that aren't claimable are summarised (`unit_count`, `types`, `top` 4 types with marks merged) unless `full` is true. `my_station: "remains"` + `rebuild` when your destroyed command station is waiting to rebuild. Your flags show as `try_to_capture` / `avoid` when on. With claimable units, `claiming` says whether the game is claiming them (`automatic`) or what blocks it (`planet_not_yours`, `ai_units_block_claiming`), and each has its `wait_s`; hostile units your ships won't shoot unprompted have `target`: `needs_try_to_capture`, `attack_order_only` or `never` |
+| `get_fleet` | `fleet`: id or name | the fleet header (as in `get_state`) plus its lines: type, mark, count, cap |
 | `snapshot_now` | | writes `state.json` now |
-| `get_buildables` | optional `planet` | without a planet: only lines that can still be built, on every planet where you have builders. With one: what the planet's build menu offers you: `fleets` (id → name) once, then items: type, mark, metal each, fleet id, built/cap, `can_build` + `reason`, and per unit `per_s` (resources made per second, negative = consumed), `energy_use`, `desc` (first sentence of the game's description) |
-| `get_hacks` | `planet` | hacks the sidebar offers there: `hack_id`, target id, hacking cost (or per second), duration, AIP on completion, `can_hack` + `reason`; plus your hacks running against that planet (from any hacker) with progress. Target-menu hacks (Sabotage) are listed once per target; ship-line grant hacks have `needs_choice` and `choices` (ship line, ships, strength, `can`) for `default_hacker` |
-| `get_techs` | `all`: include techs that help none of your fleets | `tech_id`, name, level, science cost, `can_unlock` + `reason` |
+| `get_buildables` | optional `planet` | without a planet: only lines that can still be built, on every planet where you have builders. With one: what the planet's build menu offers you: `fleets` (id → name) once, then items: type, mark, metal each, fleet id, built/cap, `can_build` + `reason`, and per unit `per_s` (resources made per second, negative = consumed), `energy_use`, `desc` (first sentence of the game's description). Command stations' science/hacking `per_s` comes with a `per_s_note`: it is extracted from that planet's pool and stops when it's empty |
+| `get_hacks` | `planet` | hacks the sidebar offers there: `hack_id`, name with the target filled in, `desc` (the tooltip's description) and `detail` (its dynamic part, e.g. who an Outguard beacon contacts and for how much AIP), target id, hacking cost (or per second), duration, `aip_on_completion` (scaled by the galaxy's AIP multiplier), `can_hack` + `reason`; plus your hacks running against that planet (from any hacker) with progress. Target-menu hacks (Sabotage) are listed once per target; ship-line grant hacks have `needs_choice` and `choices` (ship line, ships, strength, `aip_on_completion`, `can`) for `default_hacker`; menu hacks' choices carry the menu label (`info`) and the item's tooltip (`desc`) |
+| `get_techs` | `all`: include maxed techs and techs that help none of your fleets | `tech_id`, name, level, science cost, `can_unlock` + `reason`, `helps` (your ship lines it improves, `"name xN (mkM)"`); maxed techs show `maxed` instead of a cost |
 
 Commands (all go through the game's own command queue, the same payloads its UI sends):
 
 | op | args | does |
 |---|---|---|
 | `pause` / `unpause` | | |
-| `advance` | `seconds` (1-600), optional `wake` (default true) | unpauses, runs up to that many game seconds, pauses again. With `wake` it stops at the end of the first game second something happened: all of a fleet's ships arrived (or stopped), a fleet was lost, a hack Claude started ended (not the game's own), a planet changed hands or was explored, mobile enemies of at least 1 strength appeared where you have units (once per fight: again only after 30 quiet seconds), a new wave warning. Replies `{from, to, woke_early, events, changes}`; `changes` holds every `get_state` piece that changed (resources, aip, threat, waves, factions, fleets + `fleets_gone`, planets) in the same shapes |
+| `advance` | `seconds` (1-600), optional `wake` (default true) | unpauses, runs up to that many game seconds, pauses again. With `wake` it stops at the end of the first game second something happened: all of a fleet's ships arrived (or stopped), a fleet was lost, a hack Claude started ended (not the game's own), a planet was explored, a planet changed hands (`lost: X` with the remains' rebuild note, `recovered: X`, `now yours: X`, `AI command station destroyed: X`, or `owner changed: X (now …)`), `enemies at X` (mobile threat of at least 1 strength where you have units, and at least a fifth of your and your allies' strength there or 50+; not on a planet a fleet of yours is heading to; once per fight, again only after 30 quiet seconds), hostile threat of 10+ massing on a visible planet next to yours at half or more of that planet's defence (again only after 90 quiet seconds), a new wave warning. AIP changes are listed with the game's own reason from its AIP history (`+20 AIP From Death Of AI Command Station at Bal (now 30)`) but don't wake it. Events from the last moments before the pause are included too. Replies `{from, to, woke_early, events, changes}`; `changes` holds every `get_state` piece that changed (resources, aip, threat, waves, factions, fleets + `fleets_gone`, planets) in the same shapes |
 | `set_speed` | `offset` (0 = normal; range in the reply) | game speed |
-| `move_fleet` | `fleet`, `planet` | sends every ship of the fleet that can move, pathing through wormholes; ships already at `planet` but heading away stop there (`stopped_at_target` in the reply) |
+| `move_fleet` | `fleet`, `planet`, optional `together` (default true) | sends every ship of the fleet that can move, pathing through wormholes; with `together` they form one speed group (the game's group move) and travel at the slowest ship's speed. Ships already at `planet` but heading away are told to stay (`kept_at_target` in the reply) |
+| `set_fleet_mode` | `fleet`, `mode` (`normal` / `pursuit` / `attack_move`) | the game's behaviour toggles for the fleet's ships: normal holds position and shoots what comes in range; pursuit chases anything allowed on the planet (with `try_to_capture`, the AI command station and warp gate too); attack-move engages what's in range while moving |
 | `stop_fleet` | `fleet` | cancels the fleet's move orders (ships in transit stop where they are) |
 | `attack` | `fleet`, `target` (unit id) | every movable ship attacks that unit; ships elsewhere get a path there with the attack queued after it (the game's own planet-order redirect). A direct order also works on units that need `try_to_capture` or are manual-target only |
-| `set_planet_flag` | `planet`, `flag` (`try_to_capture` / `do_not_path_through`), `on` | the planet menu's per-planet toggles; read back to verify. Ships only shoot an AI command station or warp gate (and so capture the planet) with `try_to_capture` on, or when ordered to with `attack` |
-| `build` | `planet`, `type` (`type_id` or name), optional `fleet` | fills that fleet line up to its cap at the planet (the game picks positions, like double-clicking the build button), or places a command station |
+| `set_planet_flag` | `planet`, `flag` (`try_to_capture` / `do_not_path_through`), `on` | the planet menu's per-planet toggles; read back to verify. `try_to_capture` makes an AI command station and warp gate allowed targets, but ships in normal mode only shoot what comes in range: put the fleet in pursuit mode, or use `attack` |
+| `build` | `planet`, `type` (`type_id` or name), optional `fleet` | fills that fleet line up to its cap at the planet (the game picks positions, like double-clicking the build button), or places a command station (needs a mobile fleet flagship of yours there; the refusal says when it's missing, or when your old station's remains are rebuilding) |
 | `scrap` | `planet`, `type`, optional `n`, `confirm` | scraps your units of that type there (all or n; stacks go whole), like the game's scrap key. Refuses what the game refuses (flagships, battlestations, home command station); another command station needs `confirm: true` |
 | `hack` | `planet`, `hack`, optional `target` (entity id), `choice` (ship line for grant hacks), `hacker` (fleet id or name) | starts the hack; by default with the hacker the game would pick |
 | `unlock_tech` | `tech` | one level of a tech |
@@ -205,14 +206,14 @@ display name without spaces (orders accept either).
 
 - `time`: `game_second`, `paused`, `speed_offset` (0 = default speed)
 - `me`: your faction index and name
-- `resources`: metal (stored, storage, income/spend per second), energy (net, produced, used), science, hacking, `hacking_committed` (what running hacks cost when they finish)
+- `resources`: metal (stored, storage, income/spend per second), energy (net, produced, used), science, `science_income_per_s`, `science_left_to_extract` (what's left in the pools of the planets being extracted), hacking, `hacking_income_per_s`, `hacking_committed` (what running hacks cost when they finish)
 - `aip`: current, total, floor, reduction
 - `threat`: the top bar's Threat counter, plus `in_sight` (`[planet, threat]` on planets you can see now) and `out_of_sight` (the rest)
 - `waves`: incoming AI waves you've been warned about: target planet, launch countdown, strength
-- `fleets`: your fleets: id, name, kind, planet, destination, flagship id, strength
+- `fleets`: your fleets: id, name, kind, planet, destination, flagship id, strength; `mode` when not normal, `ships_not_with_flagship` while a mobile fleet is spread out, `flagship_state: "remains"` + `rebuild` for a destroyed command station
 - `planets`: explored planets: `i`, `name`, `links`, `intel`, `owner` (faction index), `mark` (AI planets),
   `last_seen` (game second, when the data is old), `mine` / `allied` / `enemy` strengths, `capture_aip`,
-  `try_to_capture` / `avoid` when those flags are on
+  `try_to_capture` / `avoid` when those flags are on, `my_station: "remains"` + `rebuild` while your destroyed command station waits to rebuild
 - `unexplored`: `[i, name]` pairs
 
 Strengths are divided by 1000, like the game displays them.

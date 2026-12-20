@@ -90,6 +90,7 @@ function describe(log: ActivityLog, op: string, a: Record<string, any>): string 
   switch (op) {
     case "move_fleet": return `move ${log.fleet(a.fleet)} to ${log.planet(a.planet)}`;
     case "stop_fleet": return `stop ${log.fleet(a.fleet)}`;
+    case "set_fleet_mode": return `set ${log.fleet(a.fleet)} to ${a.mode} mode`;
     case "attack": return `attack #${a.target} with ${log.fleet(a.fleet)}`;
     case "scrap": return `scrap ${a.n ?? "all"} ${a.type} at ${log.planet(a.planet)}`;
     case "set_planet_flag": return `set ${a.flag} ${a.on ? "on" : "off"} at ${log.planet(a.planet)}`;
@@ -146,10 +147,12 @@ function summarize(log: ActivityLog, op: string, a: Record<string, any>, r: any)
     case "move_fleet": {
       const parts = [`sent ${log.fleet(r.fleet)} to ${r.to_name}`];
       if (r.ships) parts.push(`${r.ships} ships, ${r.hops} hop${r.hops === 1 ? "" : "s"}`);
-      if (r.stopped_at_target) parts.push(`${r.stopped_at_target} already there stopped`);
+      if (r.together) parts.push("together");
+      if (r.kept_at_target) parts.push(`${r.kept_at_target} already there kept`);
       return parts.join(", ");
     }
     case "stop_fleet": return `stopped ${log.fleet(r.fleet)}${r.planet_name ? ` at ${r.planet_name}` : ""}`;
+    case "set_fleet_mode": return `${log.fleet(r.fleet)} now in ${r.mode} mode (${r.ships_in_mode}/${r.ships} ships)`;
     case "scrap": return `scrapped ${r.units} ${r.type} at ${r.planet_name}`;
     case "attack": return `${log.fleet(r.fleet)} attacking ${r.target} at ${r.planet_name} (${r.ships} ships, ${r.already_there} already there)`;
     case "set_planet_flag": return `${r.flag} ${r.on ? "on" : "off"} at ${r.planet_name}${r.changed ? "" : " (already)"}`;

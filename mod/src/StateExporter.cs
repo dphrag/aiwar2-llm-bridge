@@ -164,6 +164,11 @@ namespace LLMBridge
             float secPerFrame = World_AIW2.Instance.SimulationProfile.SecondsPerFrameNonSim;
             double income = secPerFrame > 0 ? me.LastFrame_MetalProduced.ToFloatNonSim() / secPerFrame : 0;
             double spend = secPerFrame > 0 ? me.LastFrame_MetalSpent.ToFloatNonSim() / secPerFrame : 0;
+            double science = secPerFrame > 0 ? me.LastFrame_ScienceProduced.ToFloatNonSim() / secPerFrame : 0;
+            double hacking = secPerFrame > 0 ? me.LastFrame_HackingProduced.ToFloatNonSim() / secPerFrame : 0;
+            long scienceLeft = 0;
+            for ( int i = 0; i < me.PlanetsHavingScienceExtracted.Count; i++ )
+                scienceLeft += me.PlanetsHavingScienceExtracted[i].GetScienceLeftForHumans().IntValue;
 
             w.BeginObject()
                 .Prop( "metal", me.StoredMetal.IntValue )
@@ -174,7 +179,11 @@ namespace LLMBridge
                 .Prop( "energy_produced", Num( me.EnergyProduction ) )
                 .Prop( "energy_used", Num( me.EnergyConsumption ) )
                 .Prop( "science", me.StoredScience.IntValue )
-                .Prop( "hacking", me.StoredHacking.IntValue );
+                .Prop( "science_income_per_s", science, 1 )
+                // science comes out of each planet's pool and stops when it's empty (the resource bar's tooltip)
+                .Prop( "science_left_to_extract", scienceLeft )
+                .Prop( "hacking", me.StoredHacking.IntValue )
+                .Prop( "hacking_income_per_s", hacking, 1 );
             int committed = HackingUtils.CalculateActiveHackingCosts( me ).IntValue;
             if ( committed > 0 ) w.Prop( "hacking_committed", committed ); // running hacks pay when they finish
             w.EndObject();
@@ -312,9 +321,71 @@ namespace LLMBridge
                 if ( dest != null && dest != flagship.Planet ) w.Prop( "destination", (int)dest.Index );
                 w.Prop( "flagship_id", flagship.PrimaryKeyID )
                  .Prop( "flagship", Clean( flagship.TypeData.DisplayName ) );
-                if ( flagship.GetIsCrippled() ) w.Prop( "crippled", true );
+                if ( flagship.SecondsSpentAsRemains >= 0 )
+                    w.Prop( "flagship_state", "remains" ).Prop( "rebuild", RemainsNote( flagship ) );
+                else if ( flagship.GetIsCrippled() ) w.Prop( "crippled", true );
+                if ( FleetKind( fleet ) == "mobile" && flagship.Planet != null )
+                {
+                    // ships travel at their own speeds: say when they aren't all with the flagship
+                    int away = 0, pursuit = 0, attackMove = 0, n = 0;
+                    foreach ( GameEntity_Squad s in fleet.Entities )
+                    {
+                        if ( s == null || s == flagship || !s.TypeData.IsMobile || s.DataForMark.Speed <= 0 ) continue;
+                        if ( s.TypeData.FleetMembershipStyle == FleetMembershipStyle.Planetary ) continue;
+                        int c = 1 + s.ExtraStackedSquadsInThis;
+                        n += c;
+                        Planet d = s.GetDestinationPlanet();
+                        if ( s.Planet != flagship.Planet || ( d != null && d != s.Planet ) ) away += c;
+                        EntityBehaviorType b = s.Orders.Behavior;
+                        if ( b == EntityBehaviorType.Attacker_Full ) pursuit += c;
+                        else if ( b == EntityBehaviorType.Attacker_PursueOnlyInRange ) attackMove += c;
+                    }
+                    if ( away > 0 ) w.Prop( "ships_not_with_flagship", away );
+                    if ( n > 0 && pursuit * 2 > n ) w.Prop( "mode", "pursuit" );
+                    else if ( n > 0 && attackMove * 2 > n ) w.Prop( "mode", "attack_move" );
+                }
             }
             w.Prop( "strength", Str( fleet.GetCurrentStrengthOfFleet_ForUIOnly( true ) ) );
+        }
+
+        /// <summary>When destroyed remains of yours rebuild (GameEntity_Squad.GetCannotRebuildRemainsReason, as the unit tooltip says it).</summary>
+        public static string RemainsNote( GameEntity_Squad s )
+        {
+            int secs = s.SecondsSpentAsRemains;
+            int withEnemies = ExternalConstants.Instance.Balance_SecondsAfterDeathBeforeRebuilding;
+            int noEnemies = ExternalConstants.Instance.Balance_SecondsAfterDeathBeforeRebuildingNoEnemies;
+            ArcenRejectionReason r = s.GetCannotRebuildRemainsReason();
+            switch ( r )
+            {
+                case ArcenRejectionReason.Unknown: return "rebuilding now";
+                case ArcenRejectionReason.CannotRebuild_NoEnemiesHereAndNotBeenLongEnough: return "rebuilds by itself in ~" + Math.Max( 0, noEnemies - secs ) + " s";
+                case ArcenRejectionReason.CannotRebuild_YesEnemiesHereAndNotBeenLongEnough:
+                    return "enemies here: rebuilds by itself in ~" + Math.Max( 0, withEnemies - secs ) + " s, or once they leave (" + noEnemies + " s after death)";
+                case ArcenRejectionReason.CannotRebuild_CommandStationOnAIPlanet:
+                case ArcenRejectionReason.FactionDoesNotControlThisPlanet: return "can't rebuild while the AI holds the planet";
+                case ArcenRejectionReason.CannotRebuild_WouldPutUsIntoBrownout: return "can't rebuild: it would put you into negative energy";
+                default: return "can't rebuild yet (" + r + ")";
+            }
+        }
+
+        /// <summary>Your command station remains by planet, worked out once per frame.</summary>
+        private static SCG.Dictionary<int, GameEntity_Squad> stationRemains = new SCG.Dictionary<int, GameEntity_Squad>();
+        private static int stationRemainsFrame = -1;
+        public static GameEntity_Squad MyStationRemains( Planet p )
+        {
+            int frame = UnityEngine.Time.frameCount;
+            if ( frame != stationRemainsFrame )
+            {
+                stationRemainsFrame = frame;
+                stationRemains.Clear();
+                foreach ( Fleet f in World_AIW2.Instance.Fleets( Me, FleetStatus.CenterpieceMustLive ) )
+                {
+                    if ( f.Category != FleetCategory.PlayerPlanetaryCommand ) continue;
+                    GameEntity_Squad c = f.Centerpiece.GetSquad();
+                    if ( c != null && c.Planet != null && c.SecondsSpentAsRemains >= 0 ) stationRemains[c.Planet.Index] = c;
+                }
+            }
+            return stationRemains.TryGetValue( p.Index, out GameEntity_Squad s ) ? s : null;
         }
 
         private static void WritePlanetList( JsonWriter w, Faction me )
@@ -428,6 +499,9 @@ namespace LLMBridge
             if ( FreezeIntel && !Watched( p ) ) w.RawProps( FrozenFor( p ).Intel );
             else WriteIntelProps( w, p, me, minimalFog );
 
+            GameEntity_Squad remains = MyStationRemains( p );
+            if ( remains != null ) w.Prop( "my_station", "remains" ).Prop( "rebuild", RemainsNote( remains ) );
+
             PlanetFaction mine = p.GetPlanetFactionForFaction( me );
             if ( mine != null )
             {
@@ -478,7 +552,7 @@ namespace LLMBridge
         /// vision is lost. A planet out of sight is reported as it was when last seen instead (unless the
         /// galaxy uses minimal fog of war): owner, strengths, capture cost and the unit list.
         /// </summary>
-        private sealed class Frozen { public string Intel; public string Factions; }
+        private sealed class Frozen { public string Intel; public string Factions; public string FactionsFull; }
         private static readonly SCG.Dictionary<int, Frozen> frozen = new SCG.Dictionary<int, Frozen>();
         private static readonly SCG.HashSet<int> watchedLastTick = new SCG.HashSet<int>();
         private static World frozenFor;
@@ -509,7 +583,8 @@ namespace LLMBridge
             var f = new Frozen
             {
                 Intel = intel.Length > 2 ? intel.Substring( 1, intel.Length - 2 ) : "",
-                Factions = Frag( w => WriteFactionGroups( w, p, me, out bool _ ) ),
+                Factions = Frag( w => WriteFactionGroups( w, p, me, false, out bool _ ) ),
+                FactionsFull = Frag( w => WriteFactionGroups( w, p, me, true, out bool _ ) ),
             };
             frozen[p.Index] = f;
             return f;
@@ -557,6 +632,7 @@ namespace LLMBridge
             public GameEntity_Squad First;
             public long ClaimMetal; public bool Claimable;
             public long Hull, MaxHull;
+            public int Building;
         }
 
         private sealed class FactionGroups
@@ -566,7 +642,7 @@ namespace LLMBridge
             public int CloakedCount; public double CloakedStrength;
         }
 
-        public static void WritePlanet( JsonWriter w, Planet p )
+        public static void WritePlanet( JsonWriter w, Planet p, bool full = false )
         {
             Faction me = Me;
             bool minimalFog = AIWar2GalaxySettingQuickAccess.GalaxyMinimalFogOfWar;
@@ -590,8 +666,8 @@ namespace LLMBridge
             // my flags: try_to_capture / avoid are in the core fields above, present only when on
             w.Key( "factions" );
             bool anyClaimable = false;
-            if ( FreezeIntel && !Watched( p ) ) w.Raw( FrozenFor( p ).Factions );
-            else WriteFactionGroups( w, p, me, out anyClaimable );
+            if ( FreezeIntel && !Watched( p ) ) w.Raw( full ? FrozenFor( p ).FactionsFull : FrozenFor( p ).Factions );
+            else WriteFactionGroups( w, p, me, full, out anyClaimable );
             // claiming is automatic (a metal flow) once nothing blocks it
             if ( anyClaimable ) w.Prop( "claiming", ClaimBlocker( p ) ?? "automatic" );
 
@@ -599,7 +675,7 @@ namespace LLMBridge
         }
 
         /// <summary>The visible units at a planet, by faction, then type and mark (get_planet's "factions").</summary>
-        private static void WriteFactionGroups( JsonWriter w, Planet p, Faction me, out bool anyClaimable )
+        private static void WriteFactionGroups( JsonWriter w, Planet p, Faction me, bool full, out bool anyClaimable )
         {
             anyClaimable = false;
             PlanetFaction myFlags = p.GetPlanetFactionForFaction( me );
@@ -630,7 +706,10 @@ namespace LLMBridge
 
                 var key = new GroupKey { Type = s.TypeData, Mark = s.CurrentMarkLevel };
                 if ( !fg.Groups.TryGetValue( key, out var g ) ) fg.Groups[key] = g = new Group();
-                g.Count += count; g.Strength += strength;
+                g.Count += count;
+                // still self-building: no strength yet (the planet summary doesn't count them either)
+                if ( s.SelfBuildingMetalRemaining > FInt.Zero ) g.Building += count;
+                else g.Strength += strength;
                 if ( s.GetIsCrippled() ) g.Crippled += count;
                 g.Ids.Add( s.PrimaryKeyID );
                 if ( g.First == null ) g.First = s;
@@ -654,6 +733,12 @@ namespace LLMBridge
                 double total = fg.CloakedStrength;
                 foreach ( var g in fg.Groups.Values ) total += g.Strength;
                 w.Prop( "strength", total );
+                if ( !full && !isMine && !fg.Faction.GetIsHostileTowards( me ) && fg.Faction.Type != FactionType.NaturalObject )
+                {
+                    WriteFactionSummary( w, fg );
+                    w.EndObject();
+                    continue;
+                }
 
                 var groups = new SCG.List<SCG.KeyValuePair<GroupKey, Group>>( fg.Groups );
                 groups.Sort( ( a, b ) => b.Value.Strength.CompareTo( a.Value.Strength ) );
@@ -668,6 +753,7 @@ namespace LLMBridge
                         .Prop( "n", g.Count )
                         .Prop( "strength", g.Strength );
                     if ( g.Crippled > 0 ) w.Prop( "crippled", g.Crippled );
+                    if ( g.Building > 0 ) w.Prop( "building", g.Building );
                     if ( !t.IsMobile ) w.Prop( "structure", true );
                     // ids where a command could want them: my flagships and command stations,
                     // and small groups of structures (command stations, warp gates, capturables, guard posts)
@@ -706,6 +792,27 @@ namespace LLMBridge
                 w.EndObject();
             }
             w.EndArray();
+        }
+
+        /// <summary>A faction that is neither yours, hostile nor claimable: unit count and the biggest types, marks merged.</summary>
+        private static void WriteFactionSummary( JsonWriter w, FactionGroups fg )
+        {
+            var byType = new SCG.Dictionary<GameEntityTypeData, double[]>();
+            int units = 0;
+            foreach ( var kv in fg.Groups )
+            {
+                if ( !byType.TryGetValue( kv.Key.Type, out double[] v ) ) byType[kv.Key.Type] = v = new double[2];
+                v[0] += kv.Value.Count; v[1] += kv.Value.Strength;
+                units += kv.Value.Count;
+            }
+            var list = new SCG.List<SCG.KeyValuePair<GameEntityTypeData, double[]>>( byType );
+            list.Sort( ( a, b ) => b.Value[1].CompareTo( a.Value[1] ) );
+            w.Prop( "unit_count", units ).Prop( "types", list.Count );
+            w.Key( "top" ).BeginArray();
+            for ( int i = 0; i < list.Count && i < 4; i++ )
+                w.Value( Clean( list[i].Key.DisplayName ) + " x" + (int)list[i].Value[0] + ": " + list[i].Value[1].ToString( "0.#", System.Globalization.CultureInfo.InvariantCulture ) );
+            w.EndArray();
+            if ( list.Count > 4 ) w.Prop( "more", "get_planet_detail with full: true lists every type" );
         }
 
         /// <summary>
