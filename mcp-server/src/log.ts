@@ -57,12 +57,20 @@ export class ActivityLog {
 
   /** Remember planet and fleet names from any reply that carries them, for readable lines later. */
   learn(op: string, result: any) {
-    if (!result || typeof result !== "object") return;
-    const src = op === "advance" ? result.changes ?? {} : result;
-    for (const p of src.planets ?? []) if (typeof p?.i === "number" && p.name) this.names.planets.set(p.i, p.name);
-    for (const f of src.fleets ?? []) if (typeof f?.id === "number" && f.name) this.names.fleets.set(f.id, f.name);
-    if (typeof result.planet === "number" && typeof result.planet_name === "string") this.names.planets.set(result.planet, result.planet_name);
-    if (op === "get_planet" && typeof result.i === "number" && result.name) this.names.planets.set(result.i, result.name);
+    // best effort: a reply shape this doesn't expect must never fail the call
+    try {
+      if (!result || typeof result !== "object") return;
+      const src = op === "advance" ? result.changes ?? {} : result;
+      if (Array.isArray(src.planets))
+        for (const p of src.planets) if (typeof p?.i === "number" && p.name) this.names.planets.set(p.i, p.name);
+      if (Array.isArray(src.fleets)) {
+        for (const f of src.fleets) if (typeof f?.id === "number" && f.name) this.names.fleets.set(f.id, f.name);
+      } else if (src.fleets && typeof src.fleets === "object") { // get_buildables: {id: name}
+        for (const [id, name] of Object.entries(src.fleets)) if (typeof name === "string") this.names.fleets.set(Number(id), name);
+      }
+      if (typeof result.planet === "number" && typeof result.planet_name === "string") this.names.planets.set(result.planet, result.planet_name);
+      if (op === "get_planet" && typeof result.i === "number" && result.name) this.names.planets.set(result.i, result.name);
+    } catch { /* names are cosmetic */ }
   }
 
   /** Log a bridge call with a one-line summary of what happened. */
@@ -72,7 +80,8 @@ export class ActivityLog {
     else if (!reply!.ok) text = `${describe(this, op, args)}  REFUSED ${reply!.error?.code}: ${reply!.error?.message}`;
     else {
       this.learn(op, reply!.result);
-      text = summarize(this, op, args, reply!.result);
+      try { text = summarize(this, op, args, reply!.result); }
+      catch (e) { text = `${describe(this, op, args)}  (log summary failed: ${(e as Error).message})`; }
       if (reply!.result?.verified === false) text += "  (not confirmed yet)";
     }
     const extra = reply?.ms !== undefined ? `  [${reply.ms} ms${reply.game_second !== undefined ? `, t=${fmtGameTime(reply.game_second)}` : ""}]` : "";
@@ -105,6 +114,7 @@ function describe(log: ActivityLog, op: string, a: Record<string, any>): string 
     case "get_planet": case "get_buildables": case "get_hacks": return a.planet === undefined ? op : `${op} ${log.planet(a.planet)}`;
     case "get_fleet": return `get_fleet ${log.fleet(a.fleet)}`;
     case "say": return `Claude: ${a.text}`;
+    case "report": return `Claude's plan report: ${String(a.text ?? "").replace(/\s*\n\s*/g, " | ")}`;
     case "view": return `camera to ${a.fleet !== undefined ? log.fleet(a.fleet) : a.planet !== undefined ? log.planet(a.planet) : a.galaxy_map ? "galaxy map" : "auto"}`;
     default: return op;
   }
@@ -174,6 +184,7 @@ function summarize(log: ActivityLog, op: string, a: Record<string, any>, r: any)
       return `camera: ${r.galaxy_map ? "galaxy map" : r.planet_name ?? "?"}${a.zoom ? `, zoom ${a.zoom}` : ""}${a.why ? ` (${a.why})` : ""}`;
     }
     case "say": return `Claude: ${a.text}`;
+    case "report": return `Claude's plan report: ${String(a.text ?? "").replace(/\s*\n\s*/g, " | ")}`;
     case "unlock_tech": return `unlocked ${r.tech} level ${r.level} (${fmtNum(r.cost)} science, ${fmtNum(r.science_left)} left)`;
     default: return op;
   }

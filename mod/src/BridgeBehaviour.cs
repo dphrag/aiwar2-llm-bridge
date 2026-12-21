@@ -16,7 +16,7 @@ namespace LLMBridge
     /// </summary>
     public sealed class BridgeBehaviour : MonoBehaviour
     {
-        public const string ModVersion = "0.9.0";
+        public const string ModVersion = "0.10.0";
         private const int MaxRequestsPerFrame = 8;
 
         public static BridgeBehaviour Instance;
@@ -323,7 +323,12 @@ namespace LLMBridge
                         .Prop( "version", ModVersion )
                         .Prop( "in_game", why == null );
                     if ( why != null ) w.Prop( "reason", why );
-                    else w.Prop( "paused", World.Instance.IsPaused ).Prop( "game_second", World_AIW2.Instance.GameSecond );
+                    else
+                    {
+                        w.Prop( "paused", World.Instance.IsPaused ).Prop( "game_second", World_AIW2.Instance.GameSecond );
+                        string outcome = StateExporter.Outcome();
+                        if ( outcome != null ) w.Prop( "game_over", outcome );
+                    }
                     w.Prop( "clients", server?.ClientCount ?? 0 )
                      .Prop( "snapshot_file", SnapshotPath )
                      .Prop( "snapshot_seconds", BridgeSettings.SnapshotSeconds )
@@ -378,6 +383,7 @@ namespace LLMBridge
                 case "get_map":        RequireGame(); StateExporter.WriteMap( w ); return null;
                 case "get_techs":      RequireGame(); Commands.WriteTechs( w, args ); return null;
                 case "say":            RequireGame(); Commands.Say( w, args ); return null;
+                case "report":         RequireGame(); Commands.Report( w, args ); return null;
 
                 case "pause":       RequireGame(); return Commands.Pause( true );
                 case "unpause":     RequireGame(); return Commands.Pause( false );
@@ -399,7 +405,7 @@ namespace LLMBridge
         }
 
         private const string KnownOps = "ping, status, get_state, get_map, get_planet, get_fleet, snapshot_now, get_buildables, get_hacks, get_techs, " +
-                                        "pause, unpause, advance, set_speed, move_fleet, stop_fleet, set_fleet_mode, attack, set_planet_flag, build, scrap, hack, unlock_tech, view, camera, say";
+                                        "pause, unpause, advance, set_speed, move_fleet, stop_fleet, set_fleet_mode, attack, set_planet_flag, build, scrap, hack, unlock_tech, view, camera, say, report";
 
         /// <summary>Claude looked closely at a planet: the camera may follow (never fails the request).</summary>
         private static void Look( JsonArgs args )

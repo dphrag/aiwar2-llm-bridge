@@ -18,6 +18,13 @@ namespace LLMBridge
 
         public static void Say( string text, Planet planetOrNull = null ) => Post( Prefix + text, planetOrNull );
 
+        /// <summary>A plan report: a title line, then one line per point.</summary>
+        public static void Report( string title, System.Collections.Generic.List<string> lines )
+        {
+            Post( "<color=#d97757><b>Claude's " + title + "</b></color>", null );
+            foreach ( string l in lines ) Post( "<color=#d97757>›</color> " + l, null );
+        }
+
         public static void Think( string text, Planet planetOrNull = null ) => Post( ThoughtPrefix + "<i>" + text + "</i>", planetOrNull );
 
         private static void Post( string line, Planet planetOrNull )

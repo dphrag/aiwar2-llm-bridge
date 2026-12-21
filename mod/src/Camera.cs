@@ -56,6 +56,22 @@ namespace LLMBridge
         private static GameViewMode expectedMode, lastSeenMode;
         private static bool modeKnown;
 
+        /// <summary>A plan report holds the galaxy map this long (real seconds) against orders and the auto-director.</summary>
+        private const float ReportHoldSeconds = 30f;
+        private static float reportUntil = -999f;
+
+        /// <summary>Claude's plan report: the whole galaxy on screen while viewers read it.</summary>
+        public static void ShowReport( string why )
+        {
+            if ( !BridgeSettings.CameraFollowClaude || UserHasCamera ) return;
+            lastClaudeShotAt = Now;
+            followFleetId = -1; galaxyFollow = false;
+            ShowGalaxy( OverviewCentre(), ShotKind.Directed, why );
+            reportUntil = Now + ReportHoldSeconds;
+        }
+
+        private static bool ReportShowing => Now < reportUntil;
+
         private static bool InGalaxy => Engine_AIW2.Instance.CurrentGameViewMode == GameViewMode.GalaxyMapView;
 
         private static float Now => Time.unscaledTime;
@@ -72,6 +88,7 @@ namespace LLMBridge
             if ( p == null || !BridgeSettings.CameraFollowClaude ) return;
             float now = Now;
             lastClaudeShotAt = now;
+            if ( ReportShowing && kind != ShotKind.Directed ) return; // let viewers read the plan
             if ( kind != ShotKind.Directed && UserHasCamera ) return;
             if ( kind != ShotKind.Directed && followFleetId >= 0 && kind <= ShotKind.Look ) return; // don't break off a fleet follow for a look
             if ( p == shotPlanet && !InGalaxy )
@@ -95,6 +112,7 @@ namespace LLMBridge
             if ( flagship == null ) return;
             lastClaudeShotAt = Now;
             if ( kind != ShotKind.Directed && UserHasCamera ) return;
+            if ( ReportShowing && kind != ShotKind.Directed ) return;
             if ( kind < shotKind && Now - shotAt < HoldFor( shotKind ) ) return;
             followFleetId = fleet.FleetID;
             followFleetName = StateExporter.Clean( fleet.GetName() );
@@ -283,6 +301,7 @@ namespace LLMBridge
             }
             if ( UserHasCamera ) { expectedMode = mode; return; }
 
+            if ( ReportShowing ) return;
             if ( followFleetId >= 0 && BridgeSettings.CameraFollowClaude ) FollowTick( now );
 
             if ( BridgeSettings.CameraAutoDirector && now >= nextAuto &&

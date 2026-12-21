@@ -153,6 +153,9 @@ namespace LLMBridge
             w.Key( "aip" ); WriteAIP( w );
             w.Key( "threat" ); WriteThreatTotals( w, me );
             w.Key( "waves" ); WriteWaves( w );
+            string outcome = Outcome();
+            if ( outcome != null ) w.Prop( "game_over", outcome );
+            w.Key( "ai_kings" ); WriteAIKings( w, me );
             WriteFleets( w, me );
             WritePlanetList( w, me );
 
@@ -167,8 +170,18 @@ namespace LLMBridge
             double science = secPerFrame > 0 ? me.LastFrame_ScienceProduced.ToFloatNonSim() / secPerFrame : 0;
             double hacking = secPerFrame > 0 ? me.LastFrame_HackingProduced.ToFloatNonSim() / secPerFrame : 0;
             long scienceLeft = 0;
-            for ( int i = 0; i < me.PlanetsHavingScienceExtracted.Count; i++ )
-                scienceLeft += me.PlanetsHavingScienceExtracted[i].GetScienceLeftForHumans().IntValue;
+            var counted = new SCG.HashSet<short>();
+            try
+            {
+                for ( int i = 0; i < me.PlanetsHavingScienceExtracted.Count; i++ )
+                {
+                    Planet ep = me.PlanetsHavingScienceExtracted[i];
+                    if ( ep != null && counted.Add( ep.Index ) ) scienceLeft += ep.GetScienceLeftForHumans().IntValue;
+                }
+            }
+            catch { } // rebuilt by the sim from time to time
+            foreach ( Planet mp in World_AIW2.Instance.Planets( false ) )
+                if ( mp.GetControllingFaction() == me && counted.Add( mp.Index ) ) scienceLeft += mp.GetScienceLeftForHumans().IntValue;
 
             w.BeginObject()
                 .Prop( "metal", me.StoredMetal.IntValue )
@@ -324,6 +337,14 @@ namespace LLMBridge
                 if ( flagship.SecondsSpentAsRemains >= 0 )
                     w.Prop( "flagship_state", "remains" ).Prop( "rebuild", RemainsNote( flagship ) );
                 else if ( flagship.GetIsCrippled() ) w.Prop( "crippled", true );
+                else
+                {
+                    int max = flagship.GetMaxHullPoints();
+                    int hp = max > 0 ? (int)Math.Ceiling( 100.0 * flagship.GetCurrentHullPoints() / max ) : 100;
+                    if ( hp < 100 ) w.Prop( "flagship_hp", hp );
+                }
+                if ( fleet.Behavior == FleetBehavior.WardenMode ) w.Prop( "fleet_behavior", "warden (the game moves it to defend your planets)" );
+                else if ( fleet.Behavior == FleetBehavior.HunterMode ) w.Prop( "fleet_behavior", "hunter (the game sends it after enemies)" );
                 if ( FleetKind( fleet ) == "mobile" && flagship.Planet != null )
                 {
                     // ships travel at their own speeds: say when they aren't all with the flagship
@@ -334,8 +355,11 @@ namespace LLMBridge
                         if ( s.TypeData.FleetMembershipStyle == FleetMembershipStyle.Planetary ) continue;
                         int c = 1 + s.ExtraStackedSquadsInThis;
                         n += c;
+                        // away: on another planet, or heading somewhere the flagship isn't (a group move that is
+                        // still forming up at the start counts as together)
                         Planet d = s.GetDestinationPlanet();
-                        if ( s.Planet != flagship.Planet || ( d != null && d != s.Planet ) ) away += c;
+                        Planet fd = dest ?? flagship.Planet;
+                        if ( s.Planet != flagship.Planet || ( d != null && d != s.Planet && d != fd ) ) away += c;
                         EntityBehaviorType b = s.Orders.Behavior;
                         if ( b == EntityBehaviorType.Attacker_Full ) pursuit += c;
                         else if ( b == EntityBehaviorType.Attacker_PursueOnlyInRange ) attackMove += c;
@@ -343,6 +367,8 @@ namespace LLMBridge
                     if ( away > 0 ) w.Prop( "ships_not_with_flagship", away );
                     if ( n > 0 && pursuit * 2 > n ) w.Prop( "mode", "pursuit" );
                     else if ( n > 0 && attackMove * 2 > n ) w.Prop( "mode", "attack_move" );
+                    else if ( pursuit + attackMove > 0 )
+                        w.Prop( "mode", "mixed: " + pursuit + " pursuit, " + attackMove + " attack_move, " + ( n - pursuit - attackMove ) + " normal" );
                 }
             }
             w.Prop( "strength", Str( fleet.GetCurrentStrengthOfFleet_ForUIOnly( true ) ) );
@@ -428,6 +454,125 @@ namespace LLMBridge
 
         // ---------------------------------------------------------------- change digest
 
+        /// <summary>"won" / "lost" once the game has concluded, else null.</summary>
+        public static string Outcome()
+        {
+            switch ( World.Instance.ConclusionType )
+            {
+                case CampaignConclusionType.Won: return "won";
+                case CampaignConclusionType.Lost: return "lost";
+                default: return null;
+            }
+        }
+
+        /// <summary>Where a hostile king (an AI Overlord) was last seen; only what vision showed.</summary>
+        private struct KingSighting { public int Planet; public int Second; public string Type; }
+        private static readonly SCG.Dictionary<int, KingSighting> KingsSeen = new SCG.Dictionary<int, KingSighting>();
+        private static World kingsFor;
+
+        /// <summary>
+        /// The units you must kill to win (AI Overlords, the "king" units of hostile factions): where they are and
+        /// where they're heading while you can see them, else where they were last seen.
+        /// </summary>
+        private static void WriteAIKings( JsonWriter w, Faction me )
+        {
+            if ( kingsFor != World.Instance ) { kingsFor = World.Instance; KingsSeen.Clear(); }
+            var alive = new SCG.HashSet<int>();
+            w.BeginArray();
+            foreach ( GameEntity_Squad k in World_AIW2.Instance.Squads( EntityRollupType.KingUnitsOnly ) )
+            {
+                if ( k == null || k.TypeData == null || k.HasBeenRemovedFromSim || k.GetHasBeenDestroyed() ) continue;
+                Faction f = k.GetFactionOrNull_Safe();
+                if ( f == null || f == me || !f.GetIsHostileTowards( me ) ) continue;
+                alive.Add( k.PrimaryKeyID );
+                bool visible = k.Planet != null && k.GetShouldBeVisibleBasedOnPlanetIntel();
+                if ( visible )
+                    KingsSeen[k.PrimaryKeyID] = new KingSighting { Planet = k.Planet.Index, Second = World_AIW2.Instance.GameSecond, Type = Clean( k.TypeData.DisplayName ) };
+                if ( !KingsSeen.TryGetValue( k.PrimaryKeyID, out KingSighting seen ) ) continue; // never seen: nothing to say
+                w.BeginObject().Prop( "id", k.PrimaryKeyID ).Prop( "type", seen.Type ).Prop( "faction", f.FactionIndex );
+                if ( visible )
+                {
+                    w.Prop( "planet", (int)k.Planet.Index ).Prop( "planet_name", k.Planet.Name );
+                    Planet dest = k.GetDestinationPlanet();
+                    if ( dest != null && dest != k.Planet ) w.Prop( "heading", (int)dest.Index ).Prop( "heading_name", dest.Name );
+                    WriteUnitCondition( w, k, me );
+                }
+                else
+                {
+                    Planet lp = World_AIW2.Instance.GetPlanetByIndex( (short)seen.Planet );
+                    w.Prop( "last_seen_planet", seen.Planet );
+                    if ( lp != null ) w.Prop( "last_seen_planet_name", lp.Name );
+                    w.Prop( "last_seen", seen.Second );
+                }
+                w.EndObject();
+            }
+            w.EndArray();
+            // forget the dead
+            var gone = new SCG.List<int>();
+            foreach ( int id in KingsSeen.Keys ) if ( !alive.Contains( id ) ) gone.Add( id );
+            foreach ( int id in gone ) KingsSeen.Remove( id );
+        }
+
+        /// <summary>
+        /// What decides whether a unit can be hurt right now, as the unit's tooltip shows it: hp / shield percent,
+        /// external invulnerability (and what grants it), a state of matter that can't be targeted, the AI warp point.
+        /// </summary>
+        public static void WriteUnitCondition( JsonWriter w, GameEntity_Squad s, Faction me )
+        {
+            try
+            {
+                int maxHull = s.GetMaxHullPoints(), maxShield = s.GetMaxShieldPoints();
+                if ( maxHull > 0 ) w.Prop( "hp", (int)Math.Ceiling( 100.0 * s.GetCurrentHullPoints() / maxHull ) );
+                if ( maxShield > 0 ) w.Prop( "shield", (int)Math.Ceiling( 100.0 * s.GetCurrentShieldPoints() / maxShield ) );
+                string inv = Invulnerability( s );
+                if ( inv != null ) w.Prop( "invulnerable", inv );
+                string state = StateNote( s );
+                if ( state != null ) w.Prop( "state", state );
+                string rule = PhaseRule( s.TypeData );
+                if ( rule != null ) w.Prop( "phase_rule", rule );
+                if ( s.TypeData.ProvidesAIWarpEntryPoint ) w.Prop( "warp_point", "the AI can warp reinforcements in wherever this unit is, so fights near it grow" );
+            }
+            catch { }
+        }
+
+        /// <summary>"while 1+ dire guard posts function in the galaxy (4 now)", or null when it can be hurt.</summary>
+        public static string Invulnerability( GameEntity_Squad s )
+        {
+            GameEntityTypeData t = s.TypeData;
+            int need = t.ExternalInvulnerabilityUnitRequiredCount;
+            if ( need <= 0 ) return null;
+            int have = s.CountOfEntitiesProvidingExternalInvulnerability;
+            if ( have <= 0 || have < need ) return null;
+            string what = t.ExternalInvulnerabilityUnitType != SpecialEntityType.None
+                ? Spaced( t.ExternalInvulnerabilityUnitType.ToString() ).ToLowerInvariant() + "s"
+                : ( t.ExternalInvulnerabilityUnitTag ?? "protectors" );
+            string where = t.InvulnerabilityRegion == ExternalInvulnerabilityRegion.ThisPlanet ? "on this planet" : "anywhere in the galaxy";
+            return "can't be damaged while " + need + "+ " + what + " of its faction stand " + where + " (" + have + " now); kill those first";
+        }
+
+        /// <summary>A state of matter other than normal: whether it can be targeted at all.</summary>
+        public static string StateNote( GameEntity_Squad s )
+        {
+            StateOfMatterTypeData st = s.CurrentStateOfMatter;
+            if ( st == null || st == StateOfMatterTypeDataTable.Instance.DefaultRow ) return null;
+            return Clean( st.InternalName ) + ": " + Clean( st.DescriptionShort ) + ( st.CanTargetOtherUnitsInThisState ? "" : " It can't be targeted in this state." );
+        }
+
+        /// <summary>The homeworld phasing rule some kings have (an AI Overlord's second phase).</summary>
+        public static string PhaseRule( GameEntityTypeData t )
+        {
+            string king = null;
+            try { GameEntity_Squad k = Me?.GetFactionKing(); if ( k != null ) king = Clean( k.TypeData.DisplayName ) + ( k.Planet != null ? " at " + k.Planet.Name : "" ); } catch { }
+            StateOfMatterTypeData forced = t.ForcedToBeThisStateOfMatterWhenOnFormerOrCurrentAIHomeworldOrBastionWorldsUnlessEnemyKingPresent;
+            if ( forced == null || forced == StateOfMatterTypeDataTable.Instance.DefaultRow ) return null;
+            return "on a current or former AI homeworld or bastion world it is " + Clean( forced.InternalName ) +
+                   ( forced.CanTargetOtherUnitsInThisState ? "" : " (can't be targeted)" ) +
+                   " unless an enemy king is on the same planet (yours: " + ( king ?? "your king unit" ) + "); fight it elsewhere, or bring your king";
+        }
+
+        private static string Spaced( string camel ) =>
+            System.Text.RegularExpressions.Regex.Replace( camel ?? "", "(?<=[a-z])(?=[A-Z])", " " );
+
         private static string Frag( Action<JsonWriter> write ) { var w = new JsonWriter( 256 ); write( w ); return w.ToString(); }
 
         /// <summary>The overview cut into keyed pieces, so advance can report only what changed.</summary>
@@ -441,6 +586,7 @@ namespace LLMBridge
             d["threat"] = Frag( w => WriteThreatTotals( w, me ) );
             d["waves"] = Frag( w => WriteWaves( w ) );
             d["factions"] = Frag( w => WriteFactions( w, me ) );
+            d["ai_kings"] = Frag( w => WriteAIKings( w, me ) );
             foreach ( Fleet fleet in World_AIW2.Instance.Fleets( me, FleetStatus.CenterpieceMustLive ) )
                 if ( IsListedFleet( fleet ) )
                     d["fleet:" + fleet.FleetID] = Frag( w => { WriteFleetHeader( w, fleet ); w.EndObject(); } );
@@ -454,7 +600,7 @@ namespace LLMBridge
         public static void WriteChanges( JsonWriter w, SCG.Dictionary<string, string> before, SCG.Dictionary<string, string> after )
         {
             w.BeginObject();
-            foreach ( string k in new[] { "resources", "aip", "threat", "waves", "factions" } )
+            foreach ( string k in new[] { "resources", "aip", "threat", "waves", "factions", "ai_kings" } )
                 if ( !before.TryGetValue( k, out string b ) || b != after[k] ) w.Key( k ).Raw( after[k] );
             WriteChangedGroup( w, "fleet:", "fleets", "fleets_gone", before, after );
             WriteChangedGroup( w, "planet:", "planets", null, before, after );
@@ -501,6 +647,8 @@ namespace LLMBridge
 
             GameEntity_Squad remains = MyStationRemains( p );
             if ( remains != null ) w.Prop( "my_station", "remains" ).Prop( "rebuild", RemainsNote( remains ) );
+            if ( p.PopulationType == PlanetPopulationType.AIHomeworld ) w.Prop( "ai_home", true );
+            else if ( p.PopulationType == PlanetPopulationType.AIBastionWorld ) w.Prop( "ai_bastion", true );
 
             PlanetFaction mine = p.GetPlanetFactionForFaction( me );
             if ( mine != null )
@@ -633,6 +781,7 @@ namespace LLMBridge
             public long ClaimMetal; public bool Claimable;
             public long Hull, MaxHull;
             public int Building;
+            public double Contents; // ships stored inside (guard post reinforcements, transported or drone ships), as the planet totals count them
         }
 
         private sealed class FactionGroups
@@ -709,7 +858,13 @@ namespace LLMBridge
                 g.Count += count;
                 // still self-building: no strength yet (the planet summary doesn't count them either)
                 if ( s.SelfBuildingMetalRemaining > FInt.Zero ) g.Building += count;
-                else g.Strength += strength;
+                else
+                {
+                    g.Strength += strength;
+                    int inside = 0;
+                    try { inside = s.GetStrengthOfContentsIfAny(); } catch { }
+                    if ( inside > 0 ) g.Contents += Str( inside );
+                }
                 if ( s.GetIsCrippled() ) g.Crippled += count;
                 g.Ids.Add( s.PrimaryKeyID );
                 if ( g.First == null ) g.First = s;
@@ -731,7 +886,7 @@ namespace LLMBridge
                     .Prop( "name", Clean( fg.Faction.GetDisplayName() ) )
                     .Prop( "stance", Stance( fg.Faction, me ) );
                 double total = fg.CloakedStrength;
-                foreach ( var g in fg.Groups.Values ) total += g.Strength;
+                foreach ( var g in fg.Groups.Values ) total += g.Strength + g.Contents;
                 w.Prop( "strength", total );
                 if ( !full && !isMine && !fg.Faction.GetIsHostileTowards( me ) && fg.Faction.Type != FactionType.NaturalObject )
                 {
@@ -752,6 +907,7 @@ namespace LLMBridge
                     w.Prop( "mark", (int)kv.Key.Mark )
                         .Prop( "n", g.Count )
                         .Prop( "strength", g.Strength );
+                    if ( g.Contents >= 0.05 ) w.Prop( "contents", Math.Round( g.Contents, 1 ) ); // in the faction total too
                     if ( g.Crippled > 0 ) w.Prop( "crippled", g.Crippled );
                     if ( g.Building > 0 ) w.Prop( "building", g.Building );
                     if ( !t.IsMobile ) w.Prop( "structure", true );
@@ -772,12 +928,34 @@ namespace LLMBridge
                     string hint = null;
                     if ( !isMine && fg.Faction.GetIsHostileTowards( me ) ) hint = TargetHint( t, myFlags );
                     if ( hint != null ) w.Prop( "target", hint );
+                    bool hostile = !isMine && fg.Faction.GetIsHostileTowards( me );
+                    // ids where a command could want them: my flagships and command stations, small groups of
+                    // structures (command stations, warp gates, capturables, guard posts), and a few lone enemy ships (bosses)
                     bool wantIds = isMine
                         ? ( t.IsFleetLeader || t.IsCommandStation )
                         : ( g.Claimable || ( ( !t.IsMobile || t.IsFleetLeader ) && g.Ids.Count <= 5 ) ||
-                            ( hint != null && hint != "never" && g.Ids.Count <= 20 ) );
-                    if ( wantIds && g.MaxHull > 0 && g.Hull < g.MaxHull )
-                        w.Prop( "hp", (int)Math.Ceiling( 100.0 * g.Hull / g.MaxHull ) ); // percent, only when damaged
+                            ( hint != null && hint != "never" && g.Ids.Count <= 20 ) ||
+                            ( hostile && ( g.Ids.Count <= 3 || t.IsKingUnit ) ) );
+                    if ( g.MaxHull > 0 && g.Hull < g.MaxHull )
+                        w.Prop( "hp", (int)Math.Ceiling( 100.0 * g.Hull / g.MaxHull ) ); // percent of the group's hull, only when damaged
+                    if ( hostile && g.First != null )
+                    {
+                        if ( t.IsKingUnit ) w.Prop( "king", "kill it to win" );
+                        if ( g.Count == 1 )
+                        {
+                            int maxShield = g.First.GetMaxShieldPoints();
+                            int shield = g.First.GetCurrentShieldPoints();
+                            if ( maxShield > 0 && shield < maxShield ) w.Prop( "shield", (int)Math.Ceiling( 100.0 * shield / maxShield ) );
+                        }
+                        string inv = Invulnerability( g.First );
+                        if ( inv != null ) w.Prop( "invulnerable", inv );
+                        string state = StateNote( g.First );
+                        if ( state != null ) w.Prop( "state", state );
+                        if ( t.IsKingUnit ) { string rule = PhaseRule( t ); if ( rule != null ) w.Prop( "phase_rule", rule ); }
+                        if ( t.ProvidesAIWarpEntryPoint ) w.Prop( "warp_point", "the AI can warp reinforcements in wherever this unit is" );
+                        if ( t.AIPOnDeath > 0 )
+                            w.Prop( "aip_on_death", t.AIPOnDeath * AIWar2GalaxySettingQuickAccess.AIPMultiplier / 100 );
+                    }
                     if ( wantIds )
                     {
                         w.Key( "ids" ).BeginArray();
@@ -802,7 +980,7 @@ namespace LLMBridge
             foreach ( var kv in fg.Groups )
             {
                 if ( !byType.TryGetValue( kv.Key.Type, out double[] v ) ) byType[kv.Key.Type] = v = new double[2];
-                v[0] += kv.Value.Count; v[1] += kv.Value.Strength;
+                v[0] += kv.Value.Count; v[1] += kv.Value.Strength + kv.Value.Contents;
                 units += kv.Value.Count;
             }
             var list = new SCG.List<SCG.KeyValuePair<GameEntityTypeData, double[]>>( byType );

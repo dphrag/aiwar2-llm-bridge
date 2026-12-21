@@ -9,7 +9,7 @@ import { z } from "zod";
 import { BridgeClient, HOST } from "./bridge.js";
 import { ActivityLog, type Kind } from "./log.js";
 
-const VERSION = "0.7.0";
+const VERSION = "0.8.0";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.LLMBRIDGE_PORT ?? 39871);
 const logDir = process.env.LLMBRIDGE_LOG_DIR ?? path.resolve(here, "..", "..", "logs");
@@ -38,13 +38,17 @@ Conventions:
 - Your command stations leave remains when destroyed and rebuild by themselves once it's safe: the planet then shows my_station: "remains" with a rebuild note, and its planetary fleet flagship_state: "remains".
 - Neutral (claimable) units are claimed automatically by metal flow once the planet is yours and no AI blockers remain; there is no claim order. Their "status" in get_planet_detail says what's holding them up.
 - The game runs in real time. Orders work while paused, so a good rhythm is: pause, look, give orders, then advance(seconds) to let time pass and come back paused.
-- advance stops early when something happens: all of a fleet's ships arrived, a fleet was lost, a hack you started ended, a planet was explored, "lost: X" / "recovered: X" / "now yours: X" / "AI command station destroyed: X" / other owner changes, "enemies at X" (a real threat where you have units, not where your fleet is already heading), hostile threat massing next to one of your planets, a new wave warning (kind, strength, target, time to launch; a "reconquest wave" comes to retake a planet you captured). AIP changes are listed with the game's reason (e.g. "+20 AIP From Death Of AI Command Station at Bal") but don't stop it on their own. It returns those events plus every get_game_state piece that changed (resources, AIP, waves, fleets, planets). So advance generously and don't re-read get_game_state after it; use get_planet_detail when you need unit-level detail.
+- advance stops early when something happens: all of a fleet's ships arrived, a fleet was lost, a hack you started ended, a planet was explored, "lost: X" / "recovered: X" / "now yours: X" / "AI command station destroyed: X" / other owner changes, "enemies at X" (a real threat where you have units, not where your fleet is already heading), hostile threat massing next to one of your planets, a new wave warning (kind, strength, target, time to launch; a "reconquest wave" comes to retake a planet you captured), a king destroyed or appearing, a faction defeated, the game ending, an attack order dropped. Quiet notes (not waking): waves launched or cancelled (killing a wave's warp gate before launch cancels it), a hack interrupted (it says so in its "hack ended" event), fleet modes put back. AIP changes are listed with the game's reason (e.g. "+20 AIP From Death Of AI Command Station at Bal") but don't stop it on their own. It returns those events plus every get_game_state piece that changed (resources, AIP, waves, fleets, planets). So advance generously and don't re-read get_game_state after it; use get_planet_detail when you need unit-level detail.
 - Science comes from each planet's own pool (science_left) and stops when it's empty: resources show science_income_per_s and science_left_to_extract. New planets (and Science Extraction hacks) are what refill it.
 - Use batch to send several orders (or reads) in one call.
 - Before building economy structures, check per_s in get_buildables: some consume resources (a Matter Converter eats 500 metal/s each). scrap undoes a bad build.
 - Orders are checked before they are queued; a refusal says why. A reply with "verified": false means it was queued but the effect wasn't visible yet.
 - The game's camera follows what you do (orders, close looks) so a viewer can watch; use view to point it deliberately.
-- People may be watching. Use say to tell them your strategy in the game chat: once at the start (your read of the map and your plan), whenever the plan changes, after big moments (a capture, a lost station, a wave beaten or a nasty surprise), and otherwise every 10 or so game minutes. One to three plain sentences about what you're doing and why, by planet and fleet names, not ids or field names. Don't narrate every order (those already show in the chat).
+- People may be watching. Every 10 or so game minutes (and at the start), post a plan report with report: the camera shows the whole galaxy while the chat lists where things stand, the main threat, your plan for the next 10 minutes and why. advance adds a "reminder" when one is due. Between reports, use say for one to three sentences when the plan changes or after big moments (a capture, a lost station, a wave beaten, a nasty surprise). Plain words, planet and fleet names, not ids or field names. Don't narrate every order (those already show in the chat).
+- Winning: kill the AI's king units (its Overlords; get_game_state's ai_kings, planets flagged ai_home). They can be protected: get_planet_detail says "invulnerable" while something keeps them safe (e.g. Dire guard posts anywhere in the galaxy: kill those first), "state" when they're in a state of matter that can't be targeted, and "phase_rule" for when that happens. Losing your home command station loses the game. advance reports "DESTROYED: ..." for a king and "GAME OVER: YOU WON/LOST".
+- Strength is full-health strength; watch "hp" (and "shield") to see a fight's progress. Guard posts hold ships inside ("contents") that come out when attacked, so a planet is stronger than its visible ships.
+- Ships the game builds to refill a fleet come in pursuit mode; after set_fleet_mode the bridge keeps the fleet in the mode you chose (advance notes when it puts ships back). If an attack order stops being carried out while the target lives, advance says "attack dropped".
+- Claimable units are claimed automatically once the planet is yours (with their AIP cost); the only way to decline one is not to hold the planet.
 - Start with get_map and get_game_state. Use get_planet_detail before attacking or building somewhere, get_buildables / get_hacks / get_techs before spending.`;
 
 const server = new McpServer({ name: "aiwar2-bridge", version: VERSION }, { instructions: INSTRUCTIONS });
@@ -58,14 +62,14 @@ async function run(kind: Kind, op: string, args: Args = {}, timeoutMs?: number):
   for (const [k, v] of Object.entries(args ?? {})) if (v !== undefined) clean[k] = v;
   try {
     const reply = await bridge.request(op, clean, timeoutMs);
-    log.call(kind, op, clean, reply);
+    try { log.call(kind, op, clean, reply); } catch { /* the log must never fail a call */ }
     if (!reply.ok) return { ok: false, error: `${reply.error?.code}: ${reply.error?.message}` };
     let result = reply.result;
     if ((kind === "ORDER" || kind === "SAY") && result && typeof result === "object" && reply.game_second !== undefined)
       result = { ...result, game_second: reply.game_second };
     return { ok: true, result };
   } catch (e) {
-    log.call(kind, op, clean, null, e as Error);
+    try { log.call(kind, op, clean, null, e as Error); } catch { /* ignore */ }
     return { ok: false, error: (e as Error).message };
   }
 }
@@ -86,7 +90,7 @@ const order = { readOnlyHint: false, destructiveHint: false, openWorldHint: fals
 
 server.registerTool("get_status", {
   title: "Bridge status",
-  description: "Whether the game is reachable and in a game, paused or running, current game second. Cheap; works from the main menu.",
+  description: "Whether the game is reachable and in a game, paused or running, current game second, and game_over (\"won\" / \"lost\") once it has ended. Cheap; works from the main menu.",
   annotations: read,
 }, () => call("READ", "status"));
 
@@ -101,7 +105,9 @@ server.registerTool("get_game_state", {
   title: "Game state overview",
   description: "Overview: time and pause state, resources (metal, energy, science, hacking), AIP, threat, incoming waves you've been warned about, " +
     "your fleets (id, planet, destination, strength), explored planets (links, intel, owner, mark, your/allied/enemy strength, capture AIP, your flags) " +
-    "and unexplored planets as [i, name]. advance already returns whatever changed in this, so you rarely need it after the first call.",
+    "and unexplored planets as [i, name]. Planets flag ai_home / ai_bastion. ai_kings lists the units you must kill to win (AI Overlords) where you can see them " +
+    "(planet, heading, hp, invulnerable/state) or where they were last seen. game_over appears once the game has ended. " +
+    "advance already returns whatever changed in this, so you rarely need it after the first call.",
   annotations: read,
 }, () => call("READ", "get_state"));
 
@@ -112,6 +118,10 @@ server.registerTool("get_planet_detail", {
     "hacking/science still available there, and your flags for the planet (my_flags: try_to_capture, do_not_path_through). " +
     "Hostile units your ships won't shoot on their own carry \"target\": needs_try_to_capture, attack_order_only or never. " +
     "Units still self-building show \"building\": n and don't count in strength yet. " +
+    "Strength is the units' full-health strength; \"hp\" (percent of the group's hull) shows when damaged, \"shield\" for a lone unit. " +
+    "\"contents\" is the strength of ships stored inside (AI guard posts release theirs when attacked); it's in the faction total, as in the planet summary. " +
+    "Enemy lines can carry: ids (structures, small groups, lone ships, kings), king (kill it to win), invulnerable (what protects it and how many remain), " +
+    "state (a state of matter such as Solo-Phase that can't be targeted), phase_rule, warp_point (AI reinforcements warp in where it is), aip_on_death. " +
     "Friendly or neutral factions that aren't claimable are summarised (unit_count, types, top types) unless full is true.",
   inputSchema: { planet, full: z.boolean().optional().describe("List every unit type of friendly/neutral factions too (big on allied-faction planets)") },
   annotations: read,
@@ -177,9 +187,9 @@ server.registerTool("advance", {
   let result = r.result as any;
   const now = typeof result?.to === "number" ? result.to : undefined;
   if (now !== undefined) {
-    if (lastSaySecond === null || lastSaySecond > now) lastSaySecond = now; // first advance, or a new game
-    else if (now - lastSaySecond >= SAY_REMINDER_S)
-      result = { ...result, reminder: `You haven't told viewers your plan for ${Math.floor((now - lastSaySecond) / 60)} game minutes: use say.` };
+    if (lastReportSecond === null || lastReportSecond > now) lastReportSecond = now; // first advance, or a new game
+    else if (now - lastReportSecond >= REPORT_EVERY_S)
+      result = { ...result, reminder: `${Math.floor((now - lastReportSecond) / 60)} game minutes since your last plan report: post one with report (galaxy view + plan in the chat).` };
   }
   return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
 });
@@ -204,7 +214,7 @@ server.registerTool("set_fleet_mode", {
   title: "Fleet behaviour mode",
   description: "Set how a mobile fleet's ships behave (the game's pursuit / attack-move toggles): normal = hold position and shoot what comes in range (default); " +
     "pursuit = chase anything they're allowed to shoot on the planet (with try_to_capture on, that includes the AI command station and warp gate); " +
-    "attack_move = engage what's in range while moving. Stays until changed.",
+    "attack_move = engage what's in range while moving. Stays until changed: ships the game builds later to refill the fleet (which it puts in pursuit) are switched to this mode too.",
   inputSchema: { fleet, mode: z.enum(["normal", "pursuit", "attack_move"]) },
   annotations: order,
 }, (a) => call("ORDER", "set_fleet_mode", a));
@@ -306,9 +316,9 @@ server.registerTool("view", {
 
 // ---------------------------------------------------------------- talking to viewers
 
-/** Game second of the last say; advance replies carry a reminder when it's been a while. */
-let lastSaySecond: number | null = null;
-const SAY_REMINDER_S = 600;
+/** Game second of the last plan report; advance replies carry a reminder when one is due. */
+let lastReportSecond: number | null = null;
+const REPORT_EVERY_S = 600;
 
 server.registerTool("say", {
   title: "Say something in the game chat",
@@ -323,7 +333,24 @@ server.registerTool("say", {
   const r = await run("SAY", "say", a);
   if (!r.ok) return { isError: true, content: [{ type: "text" as const, text: r.error }] };
   const gs = (r.result as any)?.game_second;
-  if (typeof gs === "number") lastSaySecond = gs;
+  return { content: [{ type: "text" as const, text: JSON.stringify(r.result) }] };
+});
+
+server.registerTool("report", {
+  title: "Plan report (galaxy view + chat)",
+  description: "Your periodic plan report for viewers, about every 10 game minutes: the camera opens the whole galaxy map for ~30 s and the chat shows a titled block, one line per point. " +
+    "Cover: where things stand (planets, strength, AIP), the main threat, your plan for the next 10 minutes and why, and what would make you change it. " +
+    "4-6 short lines, separated by newlines, plain words, planet and fleet names; at most 8 lines of 300 characters.",
+  inputSchema: {
+    text: z.string().min(1).max(2400).describe("The report, one point per line, e.g. 'Holding 14 planets, AIP 237; the AI's Dire guard posts keep its Overlord invulnerable.\nNext: clear the 4 Dire posts at Sinzdri and Stachowiak...'"),
+    title: z.string().max(60).optional().describe("Optional title; default 'plan at mm:ss'"),
+  },
+  annotations: order,
+}, async (a) => {
+  const r = await run("SAY", "report", a);
+  if (!r.ok) return { isError: true, content: [{ type: "text" as const, text: r.error }] };
+  const gs = (r.result as any)?.game_second;
+  if (typeof gs === "number") lastReportSecond = gs;
   return { content: [{ type: "text" as const, text: JSON.stringify(r.result) }] };
 });
 
@@ -337,7 +364,7 @@ const BATCHABLE: Record<string, [Kind, string]> = {
   pause: ["ORDER", "pause"], unpause: ["ORDER", "unpause"], set_speed: ["ORDER", "set_speed"],
   move_fleet: ["ORDER", "move_fleet"], stop_fleet: ["ORDER", "stop_fleet"], set_fleet_mode: ["ORDER", "set_fleet_mode"], attack: ["ORDER", "attack"],
   set_planet_flag: ["ORDER", "set_planet_flag"], build: ["ORDER", "build"], scrap: ["ORDER", "scrap"], hack: ["ORDER", "hack"],
-  unlock_tech: ["ORDER", "unlock_tech"], view: ["ORDER", "view"], say: ["SAY", "say"],
+  unlock_tech: ["ORDER", "unlock_tech"], view: ["ORDER", "view"], say: ["SAY", "say"], report: ["SAY", "report"],
 };
 
 server.registerTool("batch", {
@@ -357,7 +384,7 @@ server.registerTool("batch", {
   for (const c of a.calls) {
     const [kind, op] = BATCHABLE[c.tool];
     const r = await run(kind, op, (c.args ?? {}) as Args);
-    if (r.ok && op === "say" && typeof (r.result as any)?.game_second === "number") lastSaySecond = (r.result as any).game_second;
+    if (r.ok && op === "report" && typeof (r.result as any)?.game_second === "number") lastReportSecond = (r.result as any).game_second;
     out.push(r.ok ? { tool: c.tool, result: r.result } : { tool: c.tool, error: r.error });
   }
   return { content: [{ type: "text" as const, text: JSON.stringify(out) }] };
