@@ -9,7 +9,7 @@ import { z } from "zod";
 import { BridgeClient, HOST } from "./bridge.js";
 import { ActivityLog, type Kind } from "./log.js";
 
-const VERSION = "0.8.0";
+const VERSION = "0.9.0";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.LLMBRIDGE_PORT ?? 39871);
 // from the repo (mcp-server/dist/index.js): <repo>/logs; from the release bundle: a logs folder next to it
@@ -36,7 +36,7 @@ Conventions:
 - Strength numbers are the game's displayed strength (raw / 1000). Metal, science and hacking are raw amounts.
 - AIP (AI Progress) is how angry the AI is. Capturing planets (destroying their command station) and some hacks raise it; the AI's waves and reinforcements scale with it. Spend it deliberately.
 - Capturing an AI planet: your ships do NOT shoot its command station or warp gate on their own. The simple way is attack on the station. Alternatively set_planet_flag(planet, "try_to_capture", true) makes them allowed targets, but ships in the default normal mode only shoot what comes in range, so also put the fleet in pursuit mode (set_fleet_mode) to have it go after them. get_planet_detail marks such units with "target": "needs_try_to_capture". Once the station is dead, build a command station there (a mobile fleet flagship must be at the planet).
-- Fleet modes (set_fleet_mode): normal (hold and shoot what's in range; the default), pursuit (chase anything allowed on the planet), attack_move (engage what's in range while moving). A fleet's line shows "mode" when it isn't normal, and ships_not_with_flagship while its ships are spread out. move_fleet keeps ships together at the slowest one's speed unless together: false.
+- Fleet modes (set_fleet_mode): normal (hold and shoot what's in range; the default), pursuit (chase anything allowed on the planet), attack_move (engage what's in range while moving). A fleet's line shows "mode" when it isn't normal, and ships_not_with_flagship while its ships are spread out. move_fleet sends every ship at full speed; together: true uses the game's group move (slowest ship's speed), which can stall when ships are fighting, so prefer staging at a friendly planet to gather a fleet.
 - Your command stations leave remains when destroyed and rebuild by themselves once it's safe: the planet then shows my_station: "remains" with a rebuild note, and its planetary fleet flagship_state: "remains".
 - Neutral (claimable) units are claimed automatically by metal flow once the planet is yours and no AI blockers remain; there is no claim order. Their "status" in get_planet_detail says what's holding them up.
 - The game runs in real time. Orders work while paused, so a good rhythm is: pause, look, give orders, then advance(seconds) to let time pass and come back paused.
@@ -49,7 +49,7 @@ Conventions:
 - People may be watching. Every 10 or so game minutes (and at the start), post a plan report with report: the camera shows the whole galaxy while the chat lists where things stand, the main threat, your plan for the next 10 minutes and why. advance adds a "reminder" when one is due. Between reports, use say for one to three sentences when the plan changes or after big moments (a capture, a lost station, a wave beaten, a nasty surprise). Plain words, planet and fleet names, not ids or field names. Don't narrate every order (those already show in the chat).
 - Winning: kill the AI's king units (its Overlords; get_game_state's ai_kings, planets flagged ai_home). They can be protected: get_planet_detail says "invulnerable" while something keeps them safe (e.g. Dire guard posts anywhere in the galaxy: kill those first), "state" when they're in a state of matter that can't be targeted, and "phase_rule" for when that happens. Losing your home command station loses the game. advance reports "DESTROYED: ..." for a king and "GAME OVER: YOU WON/LOST".
 - Strength is full-health strength; watch "hp" (and "shield") to see a fight's progress. Guard posts hold ships inside ("contents") that come out when attacked, so a planet is stronger than its visible ships.
-- Ships the game builds to refill a fleet come in pursuit mode; after set_fleet_mode the bridge keeps the fleet in the mode you chose (advance notes when it puts ships back). If an attack order stops being carried out while the target lives, advance says "attack dropped".
+- Ships the game builds to refill a fleet come in pursuit mode; after set_fleet_mode the bridge keeps the fleet in the mode you chose (advance notes when it puts ships back). If the game drops an attack order right after you give it, the bridge gives it again (quiet note "attack re-issued"); if it still stops being carried out while the target lives, advance says "attack dropped".
 - Claimable units are claimed automatically once the planet is yours (with their AIP cost); the only way to decline one is not to hold the planet.
 - Start with get_map and get_game_state. Use get_planet_detail before attacking or building somewhere, get_buildables / get_hacks / get_techs before spending.`;
 
@@ -141,7 +141,8 @@ server.registerTool("get_buildables", {
   description: "What you can build at a planet: each line's type, mark, metal each, owning fleet, built/cap, can_build with a reason, " +
     "and what one unit does: per_s (resources it makes per second; negative = consumes, e.g. a Matter Converter turns metal into energy), energy_use, desc. " +
     "Command stations appear when you have a mobile fleet flagship at a planet without one; their science/hacking per_s is extracted from that planet's pool (see per_s_note). " +
-    "Without a planet: only the lines that can still be built, on every planet where you have builders (use it when metal piles up).",
+    "Without a planet: only the lines that can still be built, grouped by type, each with \"at\": [planet, built, cap, fleet] for every planet where it can go " +
+    "(command stations: just [planet]); planet_names and fleets give the names. Use it when metal piles up.",
   inputSchema: { planet: planet.optional() },
   annotations: read,
 }, (a) => call("READ", "get_buildables", a));
@@ -206,9 +207,9 @@ server.registerTool("set_speed", {
 server.registerTool("move_fleet", {
   title: "Move a fleet",
   description: "Send every ship of one of your mobile fleets to a planet, pathing through wormholes. Ships that arrive fight whatever is hostile there. " +
-    "By default they move together at the slowest ship's speed (the game's group move), so the flagship doesn't arrive alone. " +
+    "Each ship moves at its own full speed, so a fast flagship can arrive first: to arrive together, gather at a safe planet next door, then go in. " +
     "Moving a fleet to the planet it is already at cancels its move.",
-  inputSchema: { fleet, planet, together: z.boolean().optional().describe("Move as a group at the slowest ship's speed (default true); false = each ship at full speed") },
+  inputSchema: { fleet, planet, together: z.boolean().optional().describe("Use the game's group move, everyone at the slowest ship's speed (default false). It can stall while ships are fighting") },
   annotations: order,
 }, (a) => call("ORDER", "move_fleet", a));
 

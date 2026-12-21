@@ -971,7 +971,7 @@ namespace LLMBridge
                         if ( state != null ) w.Prop( "state", state );
                         if ( t.IsKingUnit ) { string rule = PhaseRule( t ); if ( rule != null ) w.Prop( "phase_rule", rule ); }
                         if ( t.ProvidesAIWarpEntryPoint ) w.Prop( "warp_point", "the AI can warp reinforcements in wherever this unit is" );
-                        if ( t.AIPOnDeath > 0 )
+                        if ( t.AIPOnDeath != 0 ) // negative for Data Centers: killing one lowers AIP
                             w.Prop( "aip_on_death", t.AIPOnDeath * AIWar2GalaxySettingQuickAccess.AIPMultiplier / 100 );
                     }
                     if ( wantIds )

@@ -16,7 +16,7 @@ namespace LLMBridge
     /// </summary>
     public sealed class BridgeBehaviour : MonoBehaviour
     {
-        public const string ModVersion = "0.11.0";
+        public const string ModVersion = "0.12.0";
         private const int MaxRequestsPerFrame = 8;
 
         public static BridgeBehaviour Instance;

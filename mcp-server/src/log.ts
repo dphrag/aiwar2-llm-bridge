@@ -68,6 +68,8 @@ export class ActivityLog {
       } else if (src.fleets && typeof src.fleets === "object") { // get_buildables: {id: name}
         for (const [id, name] of Object.entries(src.fleets)) if (typeof name === "string") this.names.fleets.set(Number(id), name);
       }
+      if (src.planet_names && typeof src.planet_names === "object") // get_buildables without a planet: {i: name}
+        for (const [i, name] of Object.entries(src.planet_names)) if (typeof name === "string") this.names.planets.set(Number(i), name);
       if (typeof result.planet === "number" && typeof result.planet_name === "string") this.names.planets.set(result.planet, result.planet_name);
       if (op === "get_planet" && typeof result.i === "number" && result.name) this.names.planets.set(result.i, result.name);
     } catch { /* names are cosmetic */ }
@@ -137,7 +139,7 @@ function summarize(log: ActivityLog, op: string, a: Record<string, any>, r: any)
     }
     case "get_fleet": return `looked at fleet ${r.name}: ${(r.lines ?? []).length} lines, strength ${r.strength}`;
     case "get_buildables": {
-      if (r.planets) return `checked what's buildable everywhere: ${r.planets.reduce((n: number, p: any) => n + p.items.length, 0)} lines on ${r.planets.length} planets`;
+      if (r.lines) return `checked what's buildable everywhere: ${r.lines.length} types on ${Object.keys(r.planet_names ?? {}).length} planets`;
       const ok = (r.items ?? []).filter((i: any) => i.can_build).length;
       return `checked the build menu at ${r.planet_name}: ${ok}/${(r.items ?? []).length} buildable`;
     }
