@@ -84,22 +84,56 @@ namespace LLMBridge
             if ( outcome != null ) w.Prop( "outcome", outcome );
             try { w.Prop( "aip", FactionUtilityMethods.Instance.GetCurrentAIP().IntValue ); } catch { }
 
-            w.Key( "factions" ).BeginArray();
+            // sub-factions (an AI's hunters, wardens, praetorians, border aggression) count under their parent
+            var root = new int[n];
+            for ( int i = 0; i < n; i++ )
+            {
+                Faction f = world.Factions[i], r = f;
+                for ( int guard = 0; r != null && guard < 8; guard++ )
+                {
+                    Faction up = r.GetParentFactionOrNull();
+                    if ( up == null || up == r ) break;
+                    r = up;
+                }
+                root[i] = r != null && r.FactionIndex >= 0 && r.FactionIndex < n ? r.FactionIndex : i;
+            }
+            var rTotal = new long[n]; var rMobile = new long[n]; var rPlanets = new int[n];
             for ( int i = 0; i < n; i++ )
             {
                 Faction f = world.Factions[i];
                 if ( f == null || f.Type == FactionType.NaturalObject ) continue;
-                string side = f == me ? "us" : f.GetIsFriendlyToLocalFaction() ? "us" : f.GetIsHostileToLocalFaction() ? "them" : "neutral";
+                string side = f == me || f.GetIsFriendlyToLocalFaction() ? "us" : f.GetIsHostileToLocalFaction() ? "them" : "neutral";
                 Side s = side == "us" ? us : side == "them" ? them : null;
                 if ( s != null ) { s.Total += total[i]; s.Mobile += mobile[i]; s.Planets += planets[i]; }
-                if ( total[i] < 1000 && planets[i] == 0 && f != me ) continue; // inactive factions only add noise
+                rTotal[root[i]] += total[i]; rMobile[root[i]] += mobile[i]; rPlanets[root[i]] += planets[i];
+            }
+
+            // two AIs have the same name: number them
+            var names = new string[n]; var seen = new SCG.Dictionary<string, int>();
+            for ( int i = 0; i < n; i++ )
+            {
+                Faction f = world.Factions[i];
+                if ( f == null || root[i] != i ) continue;
+                names[i] = StateExporter.Clean( f.GetDisplayName() ) ?? ( "Faction " + i );
+                seen[names[i]] = seen.TryGetValue( names[i], out int c ) ? c + 1 : 1;
+            }
+            var numbered = new SCG.Dictionary<string, int>();
+            w.Key( "factions" ).BeginArray();
+            for ( int i = 0; i < n; i++ )
+            {
+                Faction f = world.Factions[i];
+                if ( f == null || f.Type == FactionType.NaturalObject || root[i] != i ) continue;
+                if ( rTotal[i] < 1000 && rPlanets[i] == 0 && f != me ) continue; // inactive factions only add noise
+                string name = names[i];
+                if ( seen[name] > 1 ) { numbered[name] = numbered.TryGetValue( name, out int k ) ? k + 1 : 1; name += " " + numbered[name]; }
+                string side = f == me || f.GetIsFriendlyToLocalFaction() ? "us" : f.GetIsHostileToLocalFaction() ? "them" : "neutral";
                 w.BeginObject()
-                    .Prop( "name", StateExporter.Clean( f.GetDisplayName() ) )
+                    .Prop( "name", name )
                     .Prop( "type", f.Type.ToString() )
                     .Prop( "side", side )
-                    .Prop( "strength", total[i] / 1000.0 )
-                    .Prop( "mobile", mobile[i] / 1000.0 )
-                    .Prop( "planets", planets[i] );
+                    .Prop( "strength", rTotal[i] / 1000.0 )
+                    .Prop( "mobile", rMobile[i] / 1000.0 )
+                    .Prop( "planets", rPlanets[i] );
                 if ( f == me ) w.Prop( "player", true );
                 if ( f.FactionIsDefeated ) w.Prop( "defeated", true );
                 w.EndObject();

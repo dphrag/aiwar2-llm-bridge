@@ -523,7 +523,7 @@ namespace LLMBridge
         public static bool CameraAutoDirector = true;
         public static int CameraIdleSeconds = 10;
         public static int CameraManualPauseSeconds = 30;
-        public static int CameraZoom = 2400;
+        public static int CameraZoom = 3400;
         public static int CameraOverviewSeconds = 90;
         public static bool CameraGalaxyFollow = true;
         public static bool ShowOrdersInChat = true;

@@ -89,7 +89,7 @@ cat "/mnt/c/Program Files (x86)/Steam/steamapps/common/AI War 2/PlayerData/LLMBr
 | Leave My Camera Alone For (s) | 30 | after you move the view yourself, the bridge keeps its hands off |
 | Show Claude's Orders In The Message Log | on | every order (and refusal) appears in the message log, bottom left, plus Claude's own comments from `say`, marked "(thinking)"; click a line to jump to its planet |
 | Balance Overlay Update Every (s) | 2 | writes the viewers' overlay (`balance.html`, `observer.js`, see below); 0 = off |
-| Camera Zoom When It Moves | 2400 | when the bridge moves to a planet it centres the view and zooms out this far (5-3400); 0 = leave the zoom alone |
+| Camera Zoom When It Moves | 3400 | when the bridge moves to a planet it centres the view and zooms out this far (5-3400); 0 = leave the zoom alone |
 
 ### Camera
 
