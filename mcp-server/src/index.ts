@@ -9,7 +9,7 @@ import { z } from "zod";
 import { BridgeClient, HOST } from "./bridge.js";
 import { ActivityLog, type Kind } from "./log.js";
 
-const VERSION = "0.9.0";
+const VERSION = "0.10.0";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.LLMBRIDGE_PORT ?? 39871);
 // from the repo (mcp-server/dist/index.js): <repo>/logs; from the release bundle: a logs folder next to it
@@ -40,7 +40,7 @@ Conventions:
 - Your command stations leave remains when destroyed and rebuild by themselves once it's safe: the planet then shows my_station: "remains" with a rebuild note, and its planetary fleet flagship_state: "remains".
 - Neutral (claimable) units are claimed automatically by metal flow once the planet is yours and no AI blockers remain; there is no claim order. Their "status" in get_planet_detail says what's holding them up.
 - The game runs in real time. Orders work while paused, so a good rhythm is: pause, look, give orders, then advance(seconds) to let time pass and come back paused.
-- advance stops early when something happens: all of a fleet's ships arrived, a fleet was lost, a hack you started ended, a planet was explored, "lost: X" / "recovered: X" / "now yours: X" / "AI command station destroyed: X" / other owner changes, "enemies at X" (a real threat where you have units, not where your fleet is already heading), hostile threat massing next to one of your planets, a new wave warning (kind, strength, target, time to launch; a "reconquest wave" comes to retake a planet you captured), a king destroyed or appearing, a faction defeated, the game ending, an attack order dropped. Quiet notes (not waking): waves launched or cancelled (killing a wave's warp gate before launch cancels it), a hack interrupted (it says so in its "hack ended" event), fleet modes put back. AIP changes are listed with the game's reason (e.g. "+20 AIP From Death Of AI Command Station at Bal") but don't stop it on their own. It returns those events plus every get_game_state piece that changed (resources, AIP, waves, fleets, planets). So advance generously and don't re-read get_game_state after it; use get_planet_detail when you need unit-level detail.
+- advance stops early when something happens: all of a fleet's ships arrived, a fleet was lost, a hack you started ended, a planet was explored, "lost: X" / "recovered: X" / "now yours: X" / "AI command station destroyed: X" / other owner changes, "enemies at X" (a real threat where you have units, not where your fleet is already heading; names the attacking factions), hostile threat massing next to one of your planets, "hostile stack moving" (a big visible enemy stack flying toward one of your planets: not every attack is a warned wave, e.g. Relentless AI Wave stacks roam on their own), "flagship crippled" (a crippled flagship can wander off with its ships), a new wave warning (kind, strength, target, time to launch; a "reconquest wave" comes to retake a planet you captured), a king destroyed or appearing, a faction defeated, the game ending, an attack order dropped. Quiet notes (not waking): waves launched or cancelled (killing a wave's warp gate before launch cancels it), a hack interrupted (it says so in its "hack ended" event), fleet modes put back, attacks re-issued, flagships repaired, metal near full storage. Your own units that cost AIP when they die (a claimed Major Data Center: +90) show aip_if_lost, and threat events name them. AIP changes are listed with the game's reason (e.g. "+20 AIP From Death Of AI Command Station at Bal") but don't stop it on their own. It returns those events plus every get_game_state piece that changed (resources, AIP, waves, fleets, planets). So advance generously and don't re-read get_game_state after it; use get_planet_detail when you need unit-level detail.
 - Science comes from each planet's own pool (science_left) and stops when it's empty: resources show science_income_per_s and science_left_to_extract. New planets (and Science Extraction hacks) are what refill it.
 - Use batch to send several orders (or reads) in one call.
 - Before building economy structures, check per_s in get_buildables: some consume resources (a Matter Converter eats 500 metal/s each). scrap undoes a bad build.
@@ -108,7 +108,7 @@ server.registerTool("get_game_state", {
   description: "Overview: time and pause state, resources (metal, energy, science, hacking), AIP, threat, incoming waves you've been warned about, " +
     "your fleets (id, planet, destination, strength), explored planets (links, intel, owner, mark, your/allied/enemy strength, capture AIP, your flags) " +
     "and unexplored planets as [i, name]. Planets flag ai_home / ai_bastion. ai_kings lists the units you must kill to win (AI Overlords) where you can see them " +
-    "(planet, heading, hp, invulnerable/state) or where they were last seen. game_over appears once the game has ended. " +
+    "(planet, heading = the next planet it is flying to, hp, invulnerable/state) or where they were last seen. game_over appears once the game has ended. " +
     "advance already returns whatever changed in this, so you rarely need it after the first call.",
   annotations: read,
 }, () => call("READ", "get_state"));

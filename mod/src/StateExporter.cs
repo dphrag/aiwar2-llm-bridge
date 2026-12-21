@@ -493,7 +493,9 @@ namespace LLMBridge
                 if ( visible )
                 {
                     w.Prop( "planet", (int)k.Planet.Index ).Prop( "planet_name", k.Planet.Name );
-                    Planet dest = k.GetDestinationPlanet();
+                    // the next planet it is flying to (what the player sees), not its final destination
+                    short hop = k.CalculateNextHopPlanetIndex_Safe();
+                    Planet dest = hop >= 0 ? World_AIW2.Instance.GetPlanetByIndex( hop ) : null;
                     if ( dest != null && dest != k.Planet ) w.Prop( "heading", (int)dest.Index ).Prop( "heading_name", dest.Name );
                     WriteUnitCondition( w, k, me );
                 }
@@ -956,6 +958,9 @@ namespace LLMBridge
                             ( hostile && ( g.Ids.Count <= 3 || t.IsKingUnit ) ) );
                     if ( g.MaxHull > 0 && g.Hull < g.MaxHull )
                         w.Prop( "hp", (int)Math.Ceiling( 100.0 * g.Hull / g.MaxHull ) ); // percent of the group's hull, only when damaged
+                    // your own units can cost AIP when they die too (a claimed Major Data Center: +90)
+                    if ( isMine && t.AIPOnDeath != 0 && !t.AIPOnDeathOnlyWhenOwnedByAI )
+                        w.Prop( "aip_if_lost", t.AIPOnDeath * AIWar2GalaxySettingQuickAccess.AIPMultiplier / 100 );
                     if ( hostile && g.First != null )
                     {
                         if ( t.IsKingUnit ) w.Prop( "king", "kill it to win" );

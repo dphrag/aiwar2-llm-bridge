@@ -87,6 +87,13 @@ namespace LLMBridge
         private static readonly SCG.Dictionary<int, int> GatheringAt = new SCG.Dictionary<int, int>();
         private static readonly SCG.Dictionary<string, string> WaveTexts = new SCG.Dictionary<string, string>(); // wave key -> warning text, built once
         private const int GatheringQuietSeconds = 90;
+        /// <summary>"from>to" -> last game second a visible hostile stack was seen moving toward a planet of yours.</summary>
+        private static readonly SCG.Dictionary<string, int> MovingAt = new SCG.Dictionary<string, int>();
+        private const int MovingQuietSeconds = 60;
+        /// <summary>Planet -> your units there that cost AIP if they die ("Major Data Center +90 AIP"), refreshed every 10 s.</summary>
+        private static readonly SCG.Dictionary<int, string> AipRisk = new SCG.Dictionary<int, string>();
+        private static int aipRiskAt = -1000, metalNoteAt = -1000;
+        private const int MetalNoteEverySeconds = 300;
         /// <summary>Wave key -> (target, launch second), to tell a launched wave from a cancelled one when it leaves the list.</summary>
         private static readonly SCG.Dictionary<string, SCG.KeyValuePair<string, int>> WaveMeta = new SCG.Dictionary<string, SCG.KeyValuePair<string, int>>();
         /// <summary>Fleet -> the mode Claude set; ships that drift out of it (rebuilt ships come in pursuit) are put back.</summary>
@@ -120,12 +127,14 @@ namespace LLMBridge
             public readonly SCG.HashSet<int> KingsAlive = new SCG.HashSet<int>();                    // every hostile king still alive
             public readonly SCG.HashSet<int> Defeated = new SCG.HashSet<int>();                      // hostile factions defeated
             public readonly SCG.Dictionary<int, int[]> HackProgress = new SCG.Dictionary<int, int[]>(); // hacker -> {done s, total s}
+            public readonly SCG.Dictionary<int, string> Crippled = new SCG.Dictionary<int, string>();  // mobile fleet with a crippled flagship -> "Name at Planet"
+            public readonly SCG.Dictionary<string, string> Moving = new SCG.Dictionary<string, string>(); // "from>to" -> readable warning
 
             public static Watch Take( Faction me )
             {
                 var x = new Watch();
                 World_AIW2 world = World_AIW2.Instance;
-                if ( eventsFor != World.Instance ) { eventsFor = World.Instance; EverMine.Clear(); ContestedAt.Clear(); GatheringAt.Clear(); ClaudeHackers.Clear(); WaveTexts.Clear(); WaveMeta.Clear(); DesiredMode.Clear(); ModeFixedAt.Clear(); ClaudeAttacks.Clear(); WatchNotes.Clear(); }
+                if ( eventsFor != World.Instance ) { eventsFor = World.Instance; EverMine.Clear(); ContestedAt.Clear(); GatheringAt.Clear(); ClaudeHackers.Clear(); WaveTexts.Clear(); WaveMeta.Clear(); DesiredMode.Clear(); ModeFixedAt.Clear(); ClaudeAttacks.Clear(); WatchNotes.Clear(); MovingAt.Clear(); AipRisk.Clear(); aipRiskAt = -1000; metalNoteAt = -1000; }
                 bool minimalFog = AIWar2GalaxySettingQuickAccess.GalaxyMinimalFogOfWar;
                 var heading = new SCG.HashSet<int>(); // planets a fleet of mine is on its way to
                 foreach ( Fleet fleet in world.Fleets( me, FleetStatus.CenterpieceMustLive ) )
@@ -133,6 +142,9 @@ namespace LLMBridge
                     if ( !StateExporter.IsListedFleet( fleet ) ) continue;
                     GameEntity_Squad c = fleet.Centerpiece.GetSquad();
                     if ( c == null ) continue;
+                    if ( fleet.Category != FleetCategory.PlayerPlanetaryCommand && fleet.Category != FleetCategory.PlayerCustomCity &&
+                         c.GetIsCrippled() && c.Planet != null )
+                        x.Crippled[fleet.FleetID] = StateExporter.Clean( fleet.GetName() ) + " at " + c.Planet.Name;
                     // a fleet has arrived when all its ships have, not just the flagship
                     int dest = -1;
                     Planet fd = c.GetDestinationPlanet();
@@ -158,6 +170,7 @@ namespace LLMBridge
                         x.HackProgress[c.PrimaryKeyID] = new[] { (int)c.ActiveHack_DurationThusFar, total };
                     }
                 }
+                RefreshAipRisk( me, world.GameSecond );
                 var mineTotal = new SCG.Dictionary<int, int>();
                 var threatAt = new SCG.Dictionary<int, int>();
                 foreach ( Planet p in world.Planets( false ) )
@@ -186,9 +199,38 @@ namespace LLMBridge
                     foreach ( Planet n in p.LinkedNeighbors( false ) )
                         if ( mineTotal.TryGetValue( n.Index, out int defence ) && kv.Value * 2 >= defence )
                         {
-                            x.Gathering[kv.Key] = "threat " + StateExporter.Str( kv.Value ) + " at " + p.Name + ", next to your " + n.Name + " (" + StateExporter.Str( defence ) + " there)";
+                            x.Gathering[kv.Key] = "threat " + StateExporter.Str( kv.Value ) + " at " + p.Name + WhoAttacks( kv.Key, me ) + ", next to your " + n.Name +
+                                " (" + StateExporter.Str( defence ) + " there" + AipRiskNote( n.Index ) + ")";
                             break;
                         }
+                }
+                // a visible hostile stack flying toward a planet of yours: only its next hop, which the player sees it head for
+                foreach ( var kv in threatAt )
+                {
+                    if ( kv.Value < 10000 ) continue;
+                    Planet p = world.GetPlanetByIndex( (short)kv.Key );
+                    int total = 0;
+                    var toward = new SCG.Dictionary<int, int>();
+                    foreach ( GameEntity_Squad sq in p.Squads() )
+                    {
+                        if ( sq == null || sq.TypeData == null || !sq.TypeData.IsMobile ) continue;
+                        if ( sq.HasBeenRemovedFromSim || sq.SecondsSpentAsRemains >= 0 || !sq.GetShouldBeVisibleBasedOnPlanetIntel() ) continue;
+                        Faction sf = sq.GetFactionOrNull_Safe();
+                        if ( sf == null || sf == me || !sf.GetIsHostileTowards( me ) ) continue;
+                        if ( sq.GetCurrentCloakingPoints() > 0 && !sf.GetIsFriendlyToLocalFaction() ) continue;
+                        int str = sq.GetStrengthOfSelfAndContents();
+                        total += str;
+                        short hop = sq.CalculateNextHopPlanetIndex_Safe();
+                        if ( hop >= 0 && hop != p.Index ) toward[hop] = ( toward.TryGetValue( hop, out int t0 ) ? t0 : 0 ) + str;
+                    }
+                    foreach ( var tw in toward )
+                    {
+                        if ( tw.Value < 10000 || tw.Value * 3 < total ) continue;
+                        if ( !mineTotal.ContainsKey( tw.Key ) ) continue; // only toward planets of yours
+                        x.Moving[kv.Key + ">" + tw.Key] = "hostile stack moving: " + StateExporter.Str( tw.Value ) + " strength leaving " + p.Name +
+                            WhoAttacks( kv.Key, me ) + " toward your " + PlanetName( tw.Key ) +
+                            " (" + StateExporter.Str( mineTotal[tw.Key] ) + " there" + AipRiskNote( tw.Key ) + ")";
+                    }
                 }
                 foreach ( PlannedWave wave in WaveUtils.KnownWavesAgainstHumanWorlds )
                 {
@@ -219,6 +261,7 @@ namespace LLMBridge
                 }
                 KeepModes( me, world.GameSecond );
                 WatchAttacks( me );
+                MetalNote( me, world.GameSecond );
                 return x;
             }
 
@@ -307,6 +350,38 @@ namespace LLMBridge
                 foreach ( int id in done ) ClaudeAttacks.Remove( id );
             }
 
+            /// <summary>Which of your units cost AIP if they die, by planet (a claimed Major Data Center: +90). Every 10 s.</summary>
+            private static void RefreshAipRisk( Faction me, int gs )
+            {
+                if ( gs - aipRiskAt < 10 && gs >= aipRiskAt ) return;
+                aipRiskAt = gs;
+                AipRisk.Clear();
+                try
+                {
+                    foreach ( GameEntity_Squad s in me.Squads() )
+                    {
+                        if ( s == null || s.TypeData == null || s.Planet == null || s.SecondsSpentAsRemains >= 0 ) continue;
+                        if ( s.TypeData.AIPOnDeath <= 0 || s.TypeData.AIPOnDeathOnlyWhenOwnedByAI ) continue;
+                        int aip = s.TypeData.AIPOnDeath * AIWar2GalaxySettingQuickAccess.AIPMultiplier / 100;
+                        string text = StateExporter.Clean( s.TypeData.DisplayName ) + " (+" + aip + " AIP if lost)";
+                        AipRisk[s.Planet.Index] = AipRisk.TryGetValue( s.Planet.Index, out string prev ) ? prev + ", " + text : text;
+                    }
+                }
+                catch { }
+            }
+
+            private static string AipRiskNote( int planet ) => AipRisk.TryGetValue( planet, out string r ) ? "; your " + r + " is there" : "";
+
+            /// <summary>Quiet reminder when metal sits near full storage (at most every 5 game minutes).</summary>
+            private static void MetalNote( Faction me, int gs )
+            {
+                if ( gs - metalNoteAt < MetalNoteEverySeconds && gs >= metalNoteAt ) return;
+                long storage = me.MetalStorage, stored = me.StoredMetal.IntValue;
+                if ( storage <= 0 || stored * 10 < storage * 9 ) return;
+                metalNoteAt = gs;
+                WatchNotes.Add( new Ev { Text = "metal at " + ( 100 * stored / storage ) + "% of storage (" + stored + "); get_buildables() with no planet lists every line you can still build", Wakes = false } );
+            }
+
             /// <summary>" (Relentless AI Wave 8.9, AI Sentinels 2.1)": the hostile factions with visible threat there.</summary>
             private static string WhoAttacks( int planetIndex, Faction me )
             {
@@ -391,7 +466,7 @@ namespace LLMBridge
                     // once per fight: only again after the planet has been clear for a while
                     bool seenRecently = ContestedAt.TryGetValue( i, out int lastGs ) && gs - lastGs <= ContestedQuietSeconds;
                     ContestedAt[i] = gs;
-                    if ( !a.Contested.Contains( i ) && !seenRecently ) Add( "enemies at " + PlanetName( i ) + WhoAttacks( i, me ) );
+                    if ( !a.Contested.Contains( i ) && !seenRecently ) Add( "enemies at " + PlanetName( i ) + WhoAttacks( i, me ) + ( AipRisk.TryGetValue( i, out string risk ) ? "; at risk here: your " + risk : "" ) );
                 }
                 foreach ( var kv in b.Gathering )
                 {
@@ -409,6 +484,17 @@ namespace LLMBridge
                     else Add( "wave to " + meta.Key + " cancelled before launch (its source is gone, e.g. the warp gate died)", false );
                     WaveMeta.Remove( w.Key );
                 }
+                foreach ( var kv in b.Moving )
+                {
+                    bool seenRecently = MovingAt.TryGetValue( kv.Key, out int lastGs ) && gs - lastGs <= MovingQuietSeconds;
+                    MovingAt[kv.Key] = gs;
+                    if ( !a.Moving.ContainsKey( kv.Key ) && !seenRecently ) Add( kv.Value );
+                }
+                foreach ( var kv in b.Crippled )
+                    if ( !a.Crippled.ContainsKey( kv.Key ) )
+                        Add( "flagship crippled: " + kv.Value + "; a crippled flagship can wander off on its own and its ships go with it, so check get_fleet before relying on that fleet" );
+                foreach ( var kv in a.Crippled )
+                    if ( !b.Crippled.ContainsKey( kv.Key ) && b.FleetDest.ContainsKey( kv.Key ) ) Add( "flagship repaired: " + kv.Value.Split( new[] { " at " }, StringSplitOptions.None )[0], false );
                 foreach ( var kv in a.Kings )
                     if ( !b.KingsAlive.Contains( kv.Key ) ) Add( "DESTROYED: " + kv.Value );
                 foreach ( var kv in b.Kings )
@@ -515,7 +601,7 @@ namespace LLMBridge
                         GameChat.Say( "paused: " + string.Join( "; ", wakeReasons.GetRange( 0, Math.Min( 3, wakeReasons.Count ) ) ) + ( wakeReasons.Count > 3 ? " …" : "" ) );
                     if ( events.Count > 0 ) { w.Key( "events" ).BeginArray(); foreach ( string e in events ) w.Value( e ); w.EndArray(); }
                     w.Key( "changes" ); StateExporter.WriteChanges( w, before, StateExporter.Pieces() );
-                    if ( interrupted ) w.Prop( "note", "paused by someone else before the time was up" );
+                    if ( interrupted ) w.Prop( "note", StateExporter.Outcome() != null ? "the game is over" : "paused by someone else before the time was up" );
                     if ( timedOut ) w.Prop( "note", "timed out waiting for the game; a pause was requested" );
                     w.EndObject();
                 },
@@ -583,6 +669,7 @@ namespace LLMBridge
                     throw new BridgeError( "already_there", "fleet " + fleet.FleetID + " is already at " + target.Name );
                 throw new BridgeError( "cannot_move", "fleet " + fleet.FleetID + " has no ships that can move" );
             }
+            var leftOut = LeftOut( fleet, me );
             // a flagship still being claimed or built (or crippled) doesn't move, though the order is accepted
             GameEntity_Squad lead = fleet.Centerpiece.GetSquad();
             string leadStuck = null;
@@ -592,7 +679,8 @@ namespace LLMBridge
                 else if ( lead.SelfBuildingMetalRemaining > FInt.Zero ) leadStuck = "is still being built";
                 else if ( lead.GetIsCrippled() ) leadStuck = "is crippled";
                 if ( leadStuck != null && movers <= 1 )
-                    throw new BridgeError( "cannot_move", StateExporter.Clean( fleet.GetName() ) + "'s flagship " + leadStuck + " and can't move until then" );
+                    throw new BridgeError( "cannot_move", StateExporter.Clean( fleet.GetName() ) + "'s flagship " + leadStuck + " and can't move until then" +
+                        ( leftOut.Count > 0 ? "; the fleet's other ships can't take orders either (" + string.Join( ", ", new SCG.List<string>( Describe( leftOut ) ) ) + ")" : "" ) );
             }
             if ( stopIds.Count > 0 ) QueueStop( stopIds );
 
@@ -655,6 +743,7 @@ namespace LLMBridge
                         .Prop( "to", target.Index ).Prop( "to_name", target.Name )
                         .Prop( "ships", movers );
                     if ( stopIds.Count > 0 ) w.Prop( "kept_at_target", stopIds.Count ); // already there but heading elsewhere: told to stay
+                    if ( leftOut.Count > 0 ) { w.Key( "left_out" ).BeginObject(); foreach ( var kv in leftOut ) w.Prop( kv.Key, kv.Value ); w.EndObject(); }
                     w.Prop( "hops", pathLength )
                         .Prop( "together", together && movers > 1 )
                         .Prop( "verified", !timedOut );
@@ -668,6 +757,31 @@ namespace LLMBridge
 
         /// <summary>Where the ship is heading; its own planet when it has no move order.</summary>
         private static Planet Destination( GameEntity_Squad s ) => s.GetDestinationPlanet() ?? s.Planet;
+
+        /// <summary>The fleet's ships that orders don't reach, counted by reason (MovableShips' filters).</summary>
+        private static SCG.SortedDictionary<string, int> LeftOut( Fleet fleet, Faction me )
+        {
+            var r = new SCG.SortedDictionary<string, int>();
+            foreach ( GameEntity_Squad s in fleet.Entities )
+            {
+                if ( s == null || s.PlanetFaction?.Faction != me || s.TypeData == null ) continue;
+                if ( s.TypeData.FleetMembershipStyle == FleetMembershipStyle.Planetary || s.TypeData.HasCustomMoveOrderAndNoOtherDirectCommandsCanBeGivenFromPlayer ) continue;
+                string why = null;
+                if ( s.GetIsNonFlagshipInLoadingModeMode() ) why = "inside the flagship (transport loading mode)";
+                else if ( s.DataForMark == null || s.DataForMark.Speed <= 0 ) why = "can't move (speed 0)";
+                else if ( !s.GetMayBeSelected( UnitSelectionType.SelectedBecauseFleetSelected ) )
+                    why = s.GetIsCrippled() ? "crippled" : s.SelfBuildingMetalRemaining > FInt.Zero ? "still being built" : s.GetMetalToClaimRemaining() > 0 ? "still being claimed" : "can't be given orders right now";
+                if ( why == null ) continue;
+                int n = 1 + Math.Max( 0, (int)s.ExtraStackedSquadsInThis );
+                r[why] = ( r.TryGetValue( why, out int c ) ? c : 0 ) + n;
+            }
+            return r;
+        }
+
+        private static SCG.IEnumerable<string> Describe( SCG.SortedDictionary<string, int> leftOut )
+        {
+            foreach ( var kv in leftOut ) yield return kv.Value + " " + kv.Key;
+        }
 
         private static SCG.List<GameEntity_Squad> MovableShips( Fleet fleet, Faction me )
         {
