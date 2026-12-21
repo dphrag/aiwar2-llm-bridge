@@ -47,6 +47,9 @@ AI War 2 LLM Bridge v$VERSION
 
 Everything stays on your computer: the mod only listens on 127.0.0.1 (port 39871, changeable
 in Settings > Game > LLM Bridge). The activity log is written to mcp-server/logs/.
+
+Streaming: while a game runs, the mod writes PlayerData/LLMBridge/balance.html, a
+balance-of-power overlay. Add it in OBS as a Browser source (Local file, 560 x 420).
 Full docs: https://github.com/dphrag/aiwar2-llm-bridge
 EOF
 
