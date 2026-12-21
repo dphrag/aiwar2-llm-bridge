@@ -111,10 +111,10 @@ Setting: "Show Claude's Orders In The Message Log".
 
 ## Connecting Claude (MCP server)
 
-The MCP server runs where Claude Code runs and talks to the mod over
+The MCP server runs where your MCP client runs and talks to the mod over
 `127.0.0.1:39871`. It speaks MCP over stdio only and opens no listening port of its own.
-WSL reaches the game's localhost because WSL uses mirrored networking (`networkingMode=mirrored`
-in `.wslconfig`).
+To run it in WSL, WSL needs mirrored networking (`networkingMode=mirrored` in `.wslconfig`)
+to reach the game's localhost.
 
 ```bash
 cd mcp-server && npm install && npm run build && cd ..
