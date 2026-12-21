@@ -33,6 +33,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- the viewers' overlay page, written to PlayerData/LLMBridge/ at runtime -->
+    <EmbeddedResource Include="overlay/balance.html" LogicalName="LLMBridge.balance.html" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Reference Include="mscorlib"><HintPath>$(AIW2Root)/ReliableDLLStorage/mscorlib.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="netstandard"><HintPath>$(AIW2Root)/ReliableDLLStorage/netstandard.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="System"><HintPath>$(AIW2Root)/ReliableDLLStorage/System.dll</HintPath><Private>false</Private></Reference>

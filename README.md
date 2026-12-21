@@ -17,6 +17,8 @@ Claude ──stdio── MCP server ──TCP 127.0.0.1:39871── LLMBridge mo
 - **Watchable:** the camera follows Claude's orders, every order appears in the in-game message log, and
   Claude posts its plan to the chat with the galaxy map on screen. Every read and order is also written to a
   readable activity log (handy for stream overlays).
+- **Balance-of-power overlay:** an OBS page that shows viewers the true strength of each side next to what
+  Claude can actually see. Claude is never sent those numbers.
 
 ## Install (players)
 
@@ -86,6 +88,7 @@ cat "/mnt/c/Program Files (x86)/Steam/steamapps/common/AI War 2/PlayerData/LLMBr
 | Auto-Director After (s) | 10 | how long Claude must be quiet first |
 | Leave My Camera Alone For (s) | 30 | after you move the view yourself, the bridge keeps its hands off |
 | Show Claude's Orders In The Message Log | on | every order (and refusal) appears in the message log, bottom left, plus Claude's own comments from `say`, marked "(thinking)"; click a line to jump to its planet |
+| Balance Overlay Update Every (s) | 2 | writes the viewers' overlay (`balance.html`, `observer.js`, see below); 0 = off |
 | Camera Zoom When It Moves | 2400 | when the bridge moves to a planet it centres the view and zooms out this far (5-3400); 0 = leave the zoom alone |
 
 ### Camera
@@ -108,6 +111,29 @@ Every order Claude gives appears in the game's message log (bottom left, and the
 and so on. So do orders the game refused, with the reason, and why an `advance` stopped early.
 Click a line to jump to its planet. Tech unlocks already show as the game's own "Unlocked …" line.
 Setting: "Show Claude's Orders In The Message Log".
+
+### Balance-of-power overlay (for viewers)
+
+![The overlay, with sample data](docs/balance-overlay.png)
+
+*Sample data.*
+
+While a game runs, the mod writes `PlayerData/LLMBridge/balance.html` and, every 2 s,
+`observer.js` next to it. In OBS add a **Browser** source, tick **Local file**, pick
+`balance.html` and set it to 560 × 420. It shows:
+
+- **True military strength:** each side's total (you and friendly factions against everything hostile
+  to you), from the game's own per-planet strength counts, plus planets owned.
+- **What Claude can see:** on the same scale, Claude's forces, the enemy strength Claude has been shown
+  (explored planets, frozen as last seen when out of sight), and hatched, the part it hasn't seen.
+- **Claude's share of all strength** over the game: the true share and the share as Claude sees it.
+- The biggest factions, AIP, game time, and a banner when the game ends.
+
+These numbers ignore fog of war, so they are for viewers only. They never go over the socket or into any
+MCP tool. If Claude can run shell commands (Claude Code), tell it not to read files in `PlayerData`.
+Options go in the URL (use the Browser source's URL field with a `file:///` path, or a browser):
+`?us=Claude&them=AI` (side names), `?compact` (bars only, about 220 px tall), `?bg=0` (no panel
+background), `?scale=1.25`.
 
 ## Connecting Claude (MCP server)
 

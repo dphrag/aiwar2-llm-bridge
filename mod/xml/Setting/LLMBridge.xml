@@ -36,4 +36,7 @@
   <setting name="LLMBridge_ShowOrdersInChat" category="Game" subcategory="LLMBridge" display_name="Show Claude's Orders In The Message Log"
       description="Every order Claude gives (and every one the game refuses) appears in the message log, bottom left. Click one to jump to its planet."
       type="BoolToggle" default="true" />
+  <setting name="LLMBridge_ObserverSeconds" category="Game" subcategory="LLMBridge" display_name="Balance Overlay Update Every (s)"
+      description="For streaming: writes PlayerData/LLMBridge/balance.html and observer.js, a balance-of-power overlay for OBS (true totals for viewers next to what Claude can see). Claude is never sent these numbers. 0 = off."
+      type="IntTextbox" default="2" />
 </root>

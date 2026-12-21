@@ -700,7 +700,7 @@ namespace LLMBridge
         /// vision is lost. A planet out of sight is reported as it was when last seen instead (unless the
         /// galaxy uses minimal fog of war): owner, strengths, capture cost and the unit list.
         /// </summary>
-        private sealed class Frozen { public string Intel; public string Factions; public string FactionsFull; }
+        private sealed class Frozen { public string Intel; public string Factions; public string FactionsFull; public int Guard, Threat; }
         private static readonly SCG.Dictionary<int, Frozen> frozen = new SCG.Dictionary<int, Frozen>();
         private static readonly SCG.HashSet<int> watchedLastTick = new SCG.HashSet<int>();
         private static World frozenFor;
@@ -720,6 +720,22 @@ namespace LLMBridge
             }
         }
 
+        /// <summary>
+        /// The hostile guard + threat the player is shown for an explored planet (frozen when out of sight),
+        /// without touching the frozen cache. For the viewers' overlay only.
+        /// </summary>
+        public static int KnownHostile( Planet p, out int mine, out int allied )
+        {
+            bool minimalFog = AIWar2GalaxySettingQuickAccess.GalaxyMinimalFogOfWar;
+            Window_InGameHoverPlanetInfo.GetPlanetFactionalData( p, out int threat, out int guard, out int myTotal, out int _,
+                out int alliedTotal, out int _, out Faction _, out Faction _, out Faction _, minimalFog );
+            mine = myTotal;
+            allied = Math.Max( 0, alliedTotal - myTotal );
+            if ( FreezeIntel && !Watched( p ) && frozenFor == World.Instance && frozen.TryGetValue( p.Index, out Frozen f ) )
+                return f.Guard + f.Threat;
+            return guard + threat;
+        }
+
         private static Frozen FrozenFor( Planet p ) =>
             frozen.TryGetValue( p.Index, out Frozen f ) ? f : Capture( p ); // never seen in sight since load: freeze what the game shows now
 
@@ -734,6 +750,8 @@ namespace LLMBridge
                 Factions = Frag( w => WriteFactionGroups( w, p, me, false, out bool _ ) ),
                 FactionsFull = Frag( w => WriteFactionGroups( w, p, me, true, out bool _ ) ),
             };
+            Window_InGameHoverPlanetInfo.GetPlanetFactionalData( p, out f.Threat, out f.Guard, out int _, out int _, out int _, out int _,
+                out Faction _, out Faction _, out Faction _, minimalFog );
             frozen[p.Index] = f;
             return f;
         }

@@ -16,7 +16,7 @@ namespace LLMBridge
     /// </summary>
     public sealed class BridgeBehaviour : MonoBehaviour
     {
-        public const string ModVersion = "0.10.0";
+        public const string ModVersion = "0.11.0";
         private const int MaxRequestsPerFrame = 8;
 
         public static BridgeBehaviour Instance;
@@ -26,6 +26,9 @@ namespace LLMBridge
         private float nextSettingsCheck;
         private float nextSnapshot;
         private volatile bool snapshotWriteInFlight;
+        private float nextObserver;
+        private volatile bool observerWriteInFlight;
+        private bool observerFailed, observerPageWritten;
         private bool focusFilterFailed;
         private bool cameraFailed, intelFailed;
 
@@ -128,6 +131,14 @@ namespace LLMBridge
                 nextSnapshot = now + interval;
                 if ( StateExporter.WhyNotInGame() == null )
                     WriteSnapshotFile();
+            }
+
+            int observerEvery = BridgeSettings.ObserverSeconds;
+            if ( observerEvery > 0 && now >= nextObserver )
+            {
+                nextObserver = now + observerEvery;
+                if ( StateExporter.WhyNotInGame() == null )
+                    WriteObserverFiles();
             }
         }
 
@@ -458,6 +469,46 @@ namespace LLMBridge
                 finally { snapshotWriteInFlight = false; }
             } );
         }
+
+        // ---------------------------------------------------------------- viewers' overlay
+
+        /// <summary>
+        /// balance.html (once per session) and observer.js for the stream overlay. These hold true totals,
+        /// so they are files for OBS only: the TCP API never serves them.
+        /// </summary>
+        private void WriteObserverFiles()
+        {
+            if ( observerWriteInFlight ) return;
+            string js, page = null;
+            try
+            {
+                js = Observer.Build();
+                if ( !observerPageWritten ) page = Observer.PageHtml();
+            }
+            catch ( Exception e ) { if ( !observerFailed ) { observerFailed = true; Log( "observer failed: " + e ); } return; }
+
+            observerWriteInFlight = true;
+            observerPageWritten = true;
+            string dir = SnapshotDir;
+            ThreadPool.QueueUserWorkItem( _ =>
+            {
+                try
+                {
+                    Directory.CreateDirectory( dir );
+                    if ( page != null )
+                    {
+                        string pagePath = Path.Combine( dir, Observer.PageName );
+                        if ( !File.Exists( pagePath ) || File.ReadAllText( pagePath ) != page ) File.WriteAllText( pagePath, page );
+                    }
+                    string path = Path.Combine( dir, Observer.DataName ), tmp = path + ".tmp";
+                    File.WriteAllText( tmp, js );
+                    if ( File.Exists( path ) ) File.Replace( tmp, path, null );
+                    else File.Move( tmp, path );
+                }
+                catch ( Exception e ) { Log( "observer write failed: " + e.Message ); }
+                finally { observerWriteInFlight = false; }
+            } );
+        }
     }
 
     /// <summary>Reads the mod's settings (Setting/LLMBridge.xml) with safe fallbacks.</summary>
@@ -476,6 +527,7 @@ namespace LLMBridge
         public static int CameraOverviewSeconds = 90;
         public static bool CameraGalaxyFollow = true;
         public static bool ShowOrdersInChat = true;
+        public static int ObserverSeconds = 2;
 
         public static void Reload()
         {
@@ -496,6 +548,7 @@ namespace LLMBridge
                 CameraOverviewSeconds = Math.Max( 0, s.GetIntBySetting( "LLMBridge_CameraOverviewSeconds" ) );
                 CameraGalaxyFollow = s.GetBoolBySetting( "LLMBridge_CameraGalaxyFollow" );
                 ShowOrdersInChat = s.GetBoolBySetting( "LLMBridge_ShowOrdersInChat" );
+                ObserverSeconds = Math.Max( 0, s.GetIntBySetting( "LLMBridge_ObserverSeconds" ) );
             }
             catch { /* settings table not ready yet: keep defaults */ }
         }

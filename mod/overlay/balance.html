@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AI War 2 - Balance of Power</title>
+<!--
+  Stream overlay written by the LLM Bridge mod. Add it in OBS as a Browser source, "Local file",
+  pointing at this file (PlayerData/LLMBridge/balance.html). It reloads observer.js next to it
+  every 2 seconds. Suggested size 560 x 420 (about 220 tall with ?compact).
+
+  These are TRUE totals (no fog of war), for viewers. Claude is never sent them.
+
+  URL options (Browser source "URL" mode, or a browser): ?us=Claude&them=AI  side names
+  ?compact  bars only   ?bg=0  no panel background   ?scale=1.25  bigger
+-->
+<style>
+  :root {
+    --us: #338ced;        /* slot 1 (blue), dark step */
+    --them: #e76624;      /* slot 2 (orange), dark step */
+    --ink: #efefef;
+    --ink2: #9c9c9c;
+    --grid: #303030;
+    --axis: #474747;
+    --panel: rgba(25, 25, 25, 0.86);
+    --gap: #191919;
+  }
+  html, body { margin: 0; background: transparent; overflow: hidden; }
+  body {
+    font: 13px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+  }
+  #panel {
+    box-sizing: border-box; width: 560px; padding: 12px 14px 10px;
+    background: var(--panel); border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    transform-origin: top left;
+  }
+  body.nobg #panel { background: transparent; border-color: transparent; }
+  header { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+  header h1 { font-size: 13px; letter-spacing: 0.08em; font-weight: 700; margin: 0; }
+  header .meta { color: var(--ink2); margin-left: auto; }
+  .row { margin: 6px 0 10px; }
+  .row .title { color: var(--ink2); font-size: 12px; margin-bottom: 3px; display: flex; }
+  .row .title .right { margin-left: auto; }
+  .bar { display: flex; height: 16px; gap: 2px; }
+  .bar div { height: 100%; min-width: 0; transition: flex-grow 0.8s ease; }
+  .bar .us { background: var(--us); border-radius: 4px 0 0 4px; }
+  .bar .them { background: var(--them); border-radius: 0 4px 4px 0; }
+  .bar .them.mid { border-radius: 0; }
+  .bar .unseen {
+    border-radius: 0 4px 4px 0; box-sizing: border-box;
+    border: 1.5px solid var(--them); border-left: none;
+    background: repeating-linear-gradient(135deg, rgba(231,102,36,0.35) 0 2px, transparent 2px 7px);
+  }
+  .labels { display: flex; margin-top: 3px; font-size: 13px; }
+  .labels .r { margin-left: auto; text-align: right; }
+  .labels b { font-weight: 650; }
+  .labels .sub { color: var(--ink2); }
+  .key { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: 0; }
+  .key.us { background: var(--us); } .key.them { background: var(--them); }
+  .key.unseen { border: 1.5px solid var(--them); width: 6px; height: 6px;
+    background: repeating-linear-gradient(135deg, rgba(231,102,36,0.5) 0 2px, transparent 2px 5px); }
+  #chartbox { margin-top: 4px; }
+  #chartbox .title { color: var(--ink2); font-size: 12px; display: flex; gap: 14px; }
+  #chartbox .legend { margin-left: auto; display: flex; gap: 12px; }
+  .ln { display: inline-block; width: 16px; height: 0; border-top: 2px solid var(--us); vertical-align: 3px; margin-right: 5px; }
+  .ln.dash { border-top-style: dashed; }
+  canvas { display: block; width: 100%; height: 110px; }
+  #factions { margin-top: 8px; display: grid; grid-template-columns: 1fr auto auto; column-gap: 14px; font-size: 12px; }
+  #factions .h { color: var(--ink2); }
+  #factions .n { text-align: right; }
+  #factions .dead { color: var(--ink2); text-decoration: line-through; }
+  #banner { display: none; text-align: center; font-weight: 700; letter-spacing: 0.06em; margin: 2px 0 8px; padding: 4px; border-radius: 4px; }
+  #banner.won { display: block; background: var(--us); color: #fff; }
+  #banner.lost { display: block; background: var(--them); color: #fff; }
+  body.waiting #content { opacity: 0.35; }
+  body.compact #chartbox, body.compact #factions { display: none; }
+</style>
+</head>
+<body>
+<div id="panel">
+  <header>
+    <h1>BALANCE OF POWER</h1>
+    <span class="meta" id="meta">waiting for the game…</span>
+  </header>
+  <div id="content">
+    <div id="banner"></div>
+
+    <div class="row">
+      <div class="title"><span>True military strength</span><span class="right" id="trueShare"></span></div>
+      <div class="bar"><div class="us" id="tUs"></div><div class="them" id="tThem"></div></div>
+      <div class="labels">
+        <span><span class="key us"></span><b id="usName">Claude</b> <span id="tUsN"></span> <span class="sub" id="tUsP"></span></span>
+        <span class="r"><span class="sub" id="tThemP"></span> <span id="tThemN"></span> <b id="themName">AI</b><span class="key them" style="margin:0 0 0 5px"></span></span>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="title"><span>What <span class="usNm">Claude</span> can see</span><span class="right" id="seen"></span></div>
+      <div class="bar"><div class="us" id="kUs"></div><div class="them mid" id="kThem"></div><div class="unseen" id="kUnseen"></div></div>
+      <div class="labels">
+        <span class="sub" id="kNote"></span>
+        <span class="r"><span id="kThemN"></span> <span class="sub">known</span> &nbsp;<span class="key unseen"></span><span class="sub">unseen</span></span>
+      </div>
+    </div>
+
+    <div id="chartbox">
+      <div class="title">
+        <span><span class="usNm">Claude</span>'s share of all strength</span>
+        <span class="legend"><span><span class="ln"></span>true</span><span><span class="ln dash"></span>as <span class="usNm">Claude</span> sees it</span></span>
+      </div>
+      <canvas id="chart"></canvas>
+    </div>
+
+    <div id="factions"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var q = new URLSearchParams(location.search);
+  var US = q.get("us") || "Claude", THEM = q.get("them") || "AI";
+  if (q.has("compact")) document.body.classList.add("compact");
+  if (q.get("bg") === "0") document.body.classList.add("nobg");
+  var scale = parseFloat(q.get("scale") || "1");
+  if (scale > 0 && scale !== 1) document.getElementById("panel").style.transform = "scale(" + scale + ")";
+
+  var $ = function (id) { return document.getElementById(id); };
+  $("usName").textContent = US; $("themName").textContent = THEM;
+  Array.prototype.forEach.call(document.querySelectorAll(".usNm"), function (e) { e.textContent = US; });
+
+  function fmt(x) {
+    if (x >= 10000) return (x / 1000).toFixed(x >= 100000 ? 0 : 1) + "k";
+    if (x >= 100) return Math.round(x).toLocaleString("en-US");
+    return x.toFixed(1);
+  }
+  function clock(s) {
+    var h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, ss = s % 60;
+    var p = function (n) { return (n < 10 ? "0" : "") + n; };
+    return (h ? h + ":" + p(m) : m) + ":" + p(ss);
+  }
+  function grow(el, v) { el.style.flexGrow = Math.max(v, 0); el.style.flexBasis = "0"; el.style.display = v > 0 ? "" : "none"; }
+  function pl(n) { return n + (n === 1 ? " planet" : " planets"); }
+
+  function render(d) {
+    var stale = !d || (Date.now() - Date.parse(d.written)) > 15000;
+    document.body.classList.toggle("waiting", stale);
+    if (!d) return;
+    $("meta").textContent = stale ? "game not running" :
+      clock(d.game_second) + (d.paused ? " · paused" : "") + (d.aip != null ? " · AIP " + d.aip : "");
+
+    var b = $("banner");
+    b.className = d.outcome || "";
+    b.textContent = d.outcome === "won" ? US.toUpperCase() + " WON" : d.outcome === "lost" ? THEM.toUpperCase() + " WON" : "";
+
+    var us = d.us.strength, them = d.them.strength, all = us + them;
+    grow($("tUs"), us); grow($("tThem"), them);
+    $("tUsN").textContent = fmt(us); $("tThemN").textContent = fmt(them);
+    $("tUsP").textContent = pl(d.us.planets); $("tThemP").textContent = pl(d.them.planets);
+    $("trueShare").textContent = all > 0 ? Math.round(100 * us / all) + "% : " + Math.round(100 * them / all) + "%" : "";
+
+    // same scale as the true bar, so the hatched part is enemy strength Claude hasn't seen
+    var k = d.known, mine = k.mine + k.allied, known = Math.min(k.enemy, them), unseen = Math.max(them - k.enemy, 0);
+    grow($("kUs"), mine); grow($("kThem"), known); grow($("kUnseen"), unseen);
+    $("kThem").classList.toggle("mid", unseen > 0);
+    $("kThemN").textContent = fmt(k.enemy);
+    $("seen").textContent = them > 0 ? "sees " + Math.round(100 * k.enemy / them) + "% of enemy strength" : "";
+    $("kNote").textContent = "explored " + k.explored + " / " + k.planets + " planets";
+
+    drawChart(d.history || []);
+    drawFactions(d.factions || []);
+  }
+
+  function drawChart(h) {
+    var c = $("chart"), dpr = window.devicePixelRatio || 1;
+    var W = c.clientWidth, H = c.clientHeight;
+    if (c.width !== W * dpr || c.height !== H * dpr) { c.width = W * dpr; c.height = H * dpr; }
+    var g = c.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, W, H);
+    var L = 38, R = 6, T = 8, B = 16, pw = W - L - R, ph = H - T - B;
+    var css = getComputedStyle(document.documentElement);
+    var col = function (v) { return css.getPropertyValue(v).trim(); };
+
+    g.font = "11px system-ui, sans-serif"; g.fillStyle = col("--ink2"); g.textBaseline = "middle";
+    [0, 50, 100].forEach(function (p) {
+      var y = T + ph * (1 - p / 100);
+      g.strokeStyle = p === 0 ? col("--axis") : col("--grid"); g.lineWidth = 1;
+      g.beginPath(); g.moveTo(L, Math.round(y) + 0.5); g.lineTo(L + pw, Math.round(y) + 0.5); g.stroke();
+      g.textAlign = "right"; g.fillText(p + "%", L - 5, y);
+    });
+    if (h.length < 2) {
+      g.textAlign = "center"; g.fillText("collecting…", L + pw / 2, T + ph / 2 - 14);
+      return;
+    }
+    var t0 = h[0][0], t1 = h[h.length - 1][0], span = Math.max(t1 - t0, 1);
+    var x = function (t) { return L + pw * (t - t0) / span; };
+    var y = function (p) { return T + ph * (1 - p); };
+    g.textBaseline = "top";
+    g.textAlign = "left"; g.fillText(clock(t0), L, T + ph + 3);
+    g.textAlign = "right"; g.fillText(clock(t1), L + pw, T + ph + 3);
+
+    function line(share, dashed) {
+      g.strokeStyle = col("--us"); g.lineWidth = 2; g.lineJoin = "round";
+      g.setLineDash(dashed ? [5, 4] : []);
+      g.beginPath();
+      var started = false;
+      h.forEach(function (s) {
+        var v = share(s);
+        if (v == null) { started = false; return; }
+        if (!started) { g.moveTo(x(s[0]), y(v)); started = true; } else g.lineTo(x(s[0]), y(v));
+      });
+      g.stroke();
+      g.setLineDash([]);
+    }
+    // samples: [second, us, them, known enemy] in tenths of displayed strength
+    line(function (s) { var a = s[1] + s[2]; return a > 0 ? s[1] / a : null; }, false);
+    line(function (s) { var a = s[1] + s[3]; return a > 0 ? s[1] / a : null; }, true);
+  }
+
+  function drawFactions(fs) {
+    var box = $("factions"), rows = fs.filter(function (f) { return f.side !== "neutral"; })
+      .sort(function (a, b) { return b.strength - a.strength; }).slice(0, 6);
+    var html = '<span class="h">Faction</span><span class="h n">Strength</span><span class="h n">Planets</span>';
+    rows.forEach(function (f) {
+      var name = f.player ? US : f.name;
+      html += '<span class="' + (f.defeated ? "dead" : "") + '"><span class="key ' + f.side + '"></span>' + esc(name) + "</span>" +
+        '<span class="n">' + fmt(f.strength) + '</span><span class="n">' + f.planets + "</span>";
+    });
+    box.innerHTML = html;
+  }
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+
+  var current = null;
+  function poll() {
+    var s = document.createElement("script");
+    s.src = "observer.js?t=" + Date.now();
+    s.onload = function () { render(window.OBSERVER_DATA); cleanup(); };
+    s.onerror = function () { render(window.OBSERVER_DATA || null); cleanup(); };
+    function cleanup() { if (current && current.parentNode) current.parentNode.removeChild(current); current = s; }
+    document.head.appendChild(s);
+  }
+  poll();
+  setInterval(poll, 2000);
+})();
+</script>
+</body>
+</html>
