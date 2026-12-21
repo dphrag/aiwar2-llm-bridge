@@ -12,7 +12,9 @@ import { ActivityLog, type Kind } from "./log.js";
 const VERSION = "0.8.0";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.LLMBRIDGE_PORT ?? 39871);
-const logDir = process.env.LLMBRIDGE_LOG_DIR ?? path.resolve(here, "..", "..", "logs");
+// from the repo (mcp-server/dist/index.js): <repo>/logs; from the release bundle: a logs folder next to it
+const logDir = process.env.LLMBRIDGE_LOG_DIR ??
+  (path.basename(here) === "dist" ? path.resolve(here, "..", "..", "logs") : path.join(here, "logs"));
 
 if (!Number.isInteger(port) || port < 1024 || port > 65535) {
   process.stderr.write(`LLMBRIDGE_PORT must be 1024-65535, got ${process.env.LLMBRIDGE_PORT}\n`);

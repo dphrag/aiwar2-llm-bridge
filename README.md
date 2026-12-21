@@ -9,11 +9,31 @@ Claude ──stdio── MCP server ──TCP 127.0.0.1:39871── LLMBridge mo
                                         one JSON object per line
 ```
 
-| Phase | Status |
-|---|---|
-| 2. State export mod | done |
-| 3. Commands (pause, move, build, hack…) | done |
-| 4. MCP server + readable logs | done |
+- **Fair play:** fog of war is respected. Claude only sees what a player would see in the game's own UI.
+- **The game's own rules:** orders go through the game's command queue with the same payloads the UI sends,
+  and anything the game would refuse is refused with a reason.
+- **Local only:** the mod listens on `127.0.0.1` and nothing leaves your computer except what your MCP client
+  sends to its model.
+- **Watchable:** the camera follows Claude's orders, every order appears in the in-game message log, and
+  Claude posts its plan to the chat with the galaxy map on screen. Every read and order is also written to a
+  readable activity log (handy for stream overlays).
+
+## Install (players)
+
+1. Download the latest `aiwar2-llm-bridge-v*.zip` from
+   [Releases](https://github.com/dphrag/aiwar2-llm-bridge/releases) and unzip it.
+2. Copy the `LLMBridge` folder into your game's `XMLMods` folder, e.g.
+   `C:\Program Files (x86)\Steam\steamapps\common\AI War 2\XMLMods\LLMBridge`.
+3. Start AI War 2, open the mod list, turn on **LLM Bridge**, and let the game restart.
+4. Install [Node.js](https://nodejs.org) 20 or newer.
+5. Register the MCP server (`mcp-server/aiwar2-mcp.mjs` from the zip, a single file with no dependencies):
+   - **Claude Code:** `claude mcp add aiwar2 -- node "C:\path\to\mcp-server\aiwar2-mcp.mjs"`
+   - **Claude Desktop:** Settings → Developer → Edit Config, then inside `"mcpServers"`:
+     `"aiwar2": { "command": "node", "args": ["C:\\path\\to\\mcp-server\\aiwar2-mcp.mjs"] }`
+6. Start or load a game (single player), then ask Claude to play.
+
+Tested with AI War 2 6.017 on Windows; the base game is enough. The mod's settings are under
+Settings → Game → LLM Bridge (see below). The activity log goes to `mcp-server/logs/` next to the server.
 
 ## Layout
 
@@ -22,12 +42,13 @@ mod/LLMBridge.csproj     builds LLMBridge.dll against the game's own DLLs
 mod/src/                 C# source
 mod/xml/                 mod folder contents (ModDetails.txt, hook/setting XML)
 scripts/deploy.sh        build + install into <game>/XMLMods/LLMBridge
+scripts/package.sh       build the release zip (mod folder + one-file MCP server)
 mcp-server/              MCP server (Node/TypeScript, stdio)
 .mcp.json                registers it for Claude Code started in this folder
 tools/bridge.py          send one request from the command line
 ```
 
-## Setup
+## Building from source
 
 **Requirements:** AI War 2 (Steam, base game is enough; tested on 6.017), WSL, and a .NET SDK
 in WSL. The SDK only compiles the mod; the game runs it on its own Mono runtime.
@@ -256,3 +277,7 @@ Only what the player could see in the game's UI:
 - Reads copy the game's own UI logic (planet tooltip, ships sidebar, resource bar, wave
   warnings), so the numbers match what the game shows.
 - Nothing is written into save files.
+
+## License
+
+MIT, see [LICENSE](LICENSE). AI War 2 is © Arcen Games; this mod is unofficial and not affiliated with them.
