@@ -17,6 +17,8 @@
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <Deterministic>true</Deterministic>
+    <!-- keep the build machine's paths out of the DLL (it embeds the PDB path) -->
+    <PathMap>$(MSBuildProjectDirectory)=/LLMBridge</PathMap>
     <Optimize>true</Optimize>
     <DebugType>portable</DebugType>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
